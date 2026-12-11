@@ -14,6 +14,7 @@ Mudanças relevantes, da mais nova para a mais antiga.
 - A cobertura aparece 120 ms antes de entrar na tela, para a lista já estar desenhada, e a meta de memória baixa da WebView2 ficou só para o descanso, sem quadro preto nas voltas rápidas ([[riotOverlay]], [[overlayCover]]).
 - A lista é atualizada no lugar, sem recriar a cada status; o pulso virou um anel que o compositor anima, a linha se preenche e a etapa concluída dá um pequeno salto ([[overlayCover]]).
 - Testes novos: dois no Rust (Riot preta sem tirar o Eclipse; a cobertura entrando na região só depois do prazo) e dois no JS; quatro testes antigos do Rust mudaram para a coluna sem furo e a entrada com prazo. Conferido num Edge sem janela com etapas fictícias. Não conferido na Riot real.
+- Publicado em 2026-12-11 a pedido do usuário: PR #11 no `main` (versões 2.33.0 a 2.39.3) e release `v2.39.3` com Setup, `.sig` e `latest.json`; o endereço da atualização responde com a 2.39.3 e o SHA-256 do Setup confere. Testes do CI verdes. Sem a conferência na Riot real do guia ([[Publicar no GitHub]]). O `src-tauri/examples/riot_check.rs` estava apagado sem registro no vault, que ainda o usa no guia; voltou do git e compila sem avisos.
 
 ## 2026-12-11 · Eclipse 2.39.2: correções do teste na Riot real
 
