@@ -4,6 +4,7 @@ pub mod login_form;
 pub mod observer_thread;
 pub mod riot_window_observer;
 pub mod safe_storage;
+pub mod shell_launch;
 pub mod start_with_windows;
 pub mod toasts;
 pub mod win32;

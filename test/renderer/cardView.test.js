@@ -166,13 +166,17 @@ test('an account without rank still gets the unranked icon of its game', async (
   assert.match(lol.crest, /ranked-mini-crests\/unranked\.svg$/);
 });
 
-test('the page theme is light unless dark was saved, and the button switches it', async () => {
-  const { PAGE_THEMES, pageThemeOf, otherPageTheme } = await load('cardView.js');
-  assert.deepEqual(PAGE_THEMES, ['light', 'dark']);
-  assert.equal(pageThemeOf({ pageTheme: 'dark' }), 'dark');
-  for (const settings of [{}, { pageTheme: 'light' }, { pageTheme: 'black' }, null, undefined]) assert.equal(pageThemeOf(settings), 'light');
-  assert.equal(otherPageTheme('light'), 'dark');
-  assert.equal(otherPageTheme('dark'), 'light');
+test('the page is always dark and has no theme switch', async () => {
+  const fs = require('node:fs');
+  const html = fs.readFileSync(path.join(RENDERER_DIR, 'cards.html'), 'utf8');
+  const css = fs.readFileSync(path.join(RENDERER_DIR, 'cards.css'), 'utf8');
+  assert.doesNotMatch(html, /page-theme/);
+  assert.doesNotMatch(css, /data-page|page-theme/);
+  assert.match(css, /^:root \{ --backdrop: #111316;/);
+  const view = await load('cardView.js');
+  for (const name of ['PAGE_THEMES', 'pageThemeOf', 'otherPageTheme']) assert.equal(view[name], undefined, name);
+  const { TEXT } = await load('cardsText.js');
+  for (const text of [TEXT.pt, TEXT.en]) for (const key of ['darkPage', 'lightPage']) assert.equal(text[key], undefined, key);
 });
 
 test('the Riot tab shows the account and the main rank of every game it is marked for', async () => {
@@ -188,7 +192,7 @@ test('the Riot tab shows the account and the main rank of every game it is marke
     ['val', true, true, 'Diamante 1', '45 RR'],
     ['tft', false, false, 'Sem classificação', ''],
   ]);
-  assert.match(view.ranks[0].icon, /^assets\/game-lol\.svg$/);
+  assert.match(view.ranks[0].icon, /^assets\/game-lol\.png$/);
   const valOnly = riotView({ id: '2', gameName: 'Sage', tagLine: 'BR1', stats: { val: { tier: 0, card: 'e9c8d760-4d06-4037-4882-6bab3610d9ea' } } }, ['val'], '', TEXT.pt);
   assert.match(valOnly.avatar, /playercards\/e9c8d760-4d06-4037-4882-6bab3610d9ea\/smallart\.png$/);
   assert.equal(riotView({ id: '3', gameName: 'New', tagLine: 'NA1', stats: {} }, ['lol'], 'NA', TEXT.pt).avatar, '');
@@ -215,4 +219,163 @@ test('only a running sign-in greys the cards and marks the account being signed 
   assert.deepEqual(signingState({ status: 'running', accountId: 'a' }), { running: true, playing: false });
   for (const status of ['succeeded', 'failed', 'cancelled']) assert.deepEqual(signingState({ status, accountId: 'a' }, 'a'), { running: false, playing: false });
   assert.deepEqual(signingState(null, 'a'), { running: false, playing: false });
+});
+
+test('the update bar shows a valid version, waits for the sign-in and hides until the next version', async () => {
+  const { updateView } = await load('cardView.js');
+  const { TEXT } = await load('cardsText.js');
+  const text = TEXT.pt;
+  assert.deepEqual(updateView(null, {}, text), { hidden: true });
+  for (const version of ['2.33.0-beta', '../x', 2330, '']) assert.deepEqual(updateView({ version, installing: false }, {}, text), { hidden: true }, String(version));
+  assert.deepEqual(updateView({ version: '2.33.0', installing: false }, {}, text), { hidden: false, title: 'Eclipse 2.33.0 disponível', hint: text.updateHint, button: 'Atualizar agora', disabled: false, dismissable: true });
+  const waiting = updateView({ version: '2.33.0', installing: false }, { busy: true }, text);
+  assert.equal(waiting.disabled, true);
+  assert.equal(waiting.hint, text.updateAfterSignIn);
+  assert.deepEqual(updateView({ version: '2.33.0', installing: false }, { dismissed: '2.33.0' }, text), { hidden: true });
+  assert.equal(updateView({ version: '2.34.0', installing: false }, { dismissed: '2.33.0' }, text).hidden, false);
+  const installing = updateView({ version: '2.33.0', installing: true }, { dismissed: '2.33.0' }, text);
+  assert.deepEqual([installing.hidden, installing.disabled, installing.dismissable, installing.button, installing.hint], [false, true, false, 'Atualizando…', text.updateInstalling]);
+  assert.equal(updateView({ version: '2.33.0', installing: false }, {}, TEXT.en).title, 'Eclipse 2.33.0 available');
+});
+
+test('the launch bar has the same white as the Riot sign-in panel that the cover matches', () => {
+  const fs = require('node:fs');
+  const { OVERLAY_COVER_FILE } = require('../../src/paths');
+  const cards = fs.readFileSync(path.join(RENDERER_DIR, 'cards.css'), 'utf8');
+  const cover = fs.readFileSync(path.join(path.dirname(OVERLAY_COVER_FILE), 'cover.css'), 'utf8');
+  const panel = cover.match(/html, body \{[^}]*background: (#[0-9a-f]{6})/)[1];
+  assert.equal(panel, '#fcfcfc');
+  assert.equal(cards.match(/\.launch-bar \{[^}]*background: (#[0-9a-f]{6})/)[1], panel);
+});
+
+test('unselected game icons are dark so they stand out on the white launch bar', () => {
+  const fs = require('node:fs');
+  const css = fs.readFileSync(path.join(RENDERER_DIR, 'cards.css'), 'utf8');
+  const dark = 'filter: grayscale(1) brightness(.2); opacity: .85;';
+  assert.ok(css.includes(`#games img { width: 30px; height: 30px; object-fit: contain; ${dark}`));
+  assert.ok(css.includes(`#games button:not([aria-pressed=true]):not(:hover) img { ${dark} }`));
+  assert.ok(css.includes(`label.game-pick img { width: 18px; height: 18px; object-fit: contain; ${dark}`));
+  const html = fs.readFileSync(path.join(RENDERER_DIR, 'cards.html'), 'utf8');
+  assert.match(html, /data-game="lol"[^>]*><img src="assets\/game-lol\.png"/);
+  assert.ok(fs.existsSync(path.join(RENDERER_DIR, 'assets', 'game-lol.png')));
+  assert.ok(!fs.existsSync(path.join(RENDERER_DIR, 'assets', 'game-lol.svg')));
+});
+
+test('the Riot avatar puts white behind the cut-out fist of the Riot icon', () => {
+  const fs = require('node:fs');
+  const css = fs.readFileSync(path.join(RENDERER_DIR, 'cards.css'), 'utf8');
+  assert.ok(css.includes('.plate .riot-avatar span.portrait { background: url("assets/riot.png") center / 64px no-repeat, radial-gradient(circle, #ffffff 0 22px, #d32f2f 22px); }'));
+});
+
+test('the Riot icon is drawn larger so its circle, inside a transparent margin, matches the other game icons', () => {
+  const fs = require('node:fs');
+  const css = fs.readFileSync(path.join(RENDERER_DIR, 'cards.css'), 'utf8');
+  assert.ok(css.includes('#games [data-game=riot] img { width: 34px; height: 34px; }'));
+  assert.ok(css.includes('#games [data-game=riot] img { width: 30px; height: 30px; }'));
+});
+
+test('the League tab draws the Play button of the League client from its own images and only there', () => {
+  const fs = require('node:fs');
+  const css = fs.readFileSync(path.join(RENDERER_DIR, 'cards.css'), 'utf8');
+  const images = [...css.matchAll(/url\(assets\/(lol-play[^)]*\.png)\)/g)].map(match => match[1]);
+  assert.deepEqual([...new Set(images)].sort(), ['lol-play-disabled.png', 'lol-play-frame-disabled.png', 'lol-play-frame.png', 'lol-play-hover.png', 'lol-play-pressed.png', 'lol-play.png']);
+  for (const image of images) assert.ok(fs.existsSync(path.join(RENDERER_DIR, 'assets', image)), image);
+  const rules = css.split('\n').filter(line => line.includes('lol-play'));
+  assert.ok(rules.every(line => line.includes('body[data-theme=lol] #play')));
+  assert.ok(css.includes('body[data-theme=lol] #play::after { content: \'\'; position: absolute;'));
+  assert.ok(css.includes('background: url(assets/game-lol.png) center / contain no-repeat;'));
+  assert.ok(css.includes('body[data-theme=lol] #play > span { display: none; }'));
+  assert.ok(css.includes('body[data-theme=lol] #play:disabled { opacity: 1;'));
+});
+
+test('a card with a cut corner opens its clip while signing in so the badge and the red ring are not cut', () => {
+  const fs = require('node:fs');
+  const css = fs.readFileSync(path.join(RENDERER_DIR, 'cards.css'), 'utf8');
+  assert.match(css, /\.signing \{ position: absolute; z-index: 4; top: -13px;/);
+  for (const theme of ['val', '"2xko"']) {
+    assert.ok(css.includes(`body[data-theme=${theme}] .plate-card { clip-path: polygon(`), theme);
+    const start = `body[data-theme=${theme}] #cards.is-signing .plate-card.is-playing { clip-path: polygon(evenodd, -60px -60px, `;
+    const at = css.indexOf(start);
+    assert.ok(at >= 0, theme);
+    const rule = css.slice(at, css.indexOf('}', at));
+    assert.ok(rule.includes('calc(100% + 60px) calc(100% + 60px)'), theme);
+  }
+  assert.ok(css.includes('body[data-theme=val] #cards.is-signing .plate-card.is-playing::after { top: 2px; right: -5px; width: 22px; height: 8px; transform-origin: center; transform: rotate(45deg); background: #d53235; }'));
+  assert.ok(css.includes('body[data-theme="2xko"] #cards.is-signing .plate-card.is-playing::before { top: 2px; left: -5px; }'));
+  assert.ok(css.includes('body[data-theme="2xko"] #cards.is-signing .plate-card.is-playing::after { right: -5px; bottom: 2px; }'));
+});
+
+test('the TFT tab draws the Play button of the TFT hub from its own images and only there', () => {
+  const fs = require('node:fs');
+  const css = fs.readFileSync(path.join(RENDERER_DIR, 'cards.css'), 'utf8');
+  const images = [...css.matchAll(/url\(assets\/(tft-play[^)]*\.png)\)/g)].map(match => match[1]);
+  assert.deepEqual([...new Set(images)].sort(), ['tft-play-disabled.png', 'tft-play-hover.png', 'tft-play-pressed.png', 'tft-play.png']);
+  for (const image of images) assert.ok(fs.existsSync(path.join(RENDERER_DIR, 'assets', image)), image);
+  assert.ok(css.split('\n').filter(line => line.includes('tft-play')).every(line => line.includes('body[data-theme=tft] #play')));
+  assert.ok(css.includes('body[data-theme=tft] #play > span { display: none; }'));
+  assert.ok(css.includes('body[data-theme=tft] #play:disabled { opacity: 1;'));
+});
+
+test('the VALORANT tab draws the red button of the VALORANT site with its open frame, corner square and slanted sweep', () => {
+  const fs = require('node:fs');
+  const css = fs.readFileSync(path.join(RENDERER_DIR, 'cards.css'), 'utf8');
+  assert.ok(css.includes('body[data-theme=val] #play { --frame: rgba(15, 25, 35, .45); --fill: #ff4655; --sweep: #0f1923; --corner: #0f1923;'));
+  assert.ok(css.includes('linear-gradient(var(--frame), var(--frame)) left top / 1px calc(50% - 4px) no-repeat'));
+  assert.ok(css.includes('body[data-theme=val] #play::before { content: \'\'; position: absolute; z-index: -1; inset: 6px; background: var(--sweep); clip-path: polygon(0 0, 0 0, -14px 100%, -14px 100%);'));
+  assert.ok(css.includes('body[data-theme=val] #play:not(:disabled):hover::before { clip-path: polygon(0 0, calc(100% + 14px) 0, 100% 100%, 0 100%); }'));
+  assert.ok(css.includes('body[data-theme=val] #play::after { content: \'\'; position: absolute; right: 6px; bottom: 6px; width: 6px; height: 6px;'));
+  assert.ok(css.includes('body[data-theme=val] #play.is-cancel { --fill: #0f1923; --sweep: #ff4655; --corner: #ff4655; }'));
+  assert.ok(css.includes('body[data-theme=val] #play > span { display: none; }'));
+});
+
+test('the game Play buttons drop the red glow that the plain Play button gets on hover', () => {
+  const fs = require('node:fs');
+  const css = fs.readFileSync(path.join(RENDERER_DIR, 'cards.css'), 'utf8');
+  assert.ok(css.includes('#play:not(:disabled):not(.is-cancel):hover { box-shadow: 0 0 18px'));
+  assert.ok(css.includes('body:is([data-theme=lol], [data-theme=val], [data-theme=tft]) #play:not(:disabled):not(.is-cancel):hover { box-shadow: none; }'));
+});
+
+test('the cards refuse a Riot ID without a tag, a repeated account and a sign-in while Eclipse updates', () => {
+  const fs = require('node:fs');
+  const js = fs.readFileSync(path.join(RENDERER_DIR, 'cards.js'), 'utf8');
+  assert.ok(js.includes("if (split < 1 || !riotId.slice(split + 1).trim()) throw new Error(t().riotIdInvalid);"));
+  assert.ok(js.includes('const twin = duplicateOf(state.accounts, input, previous);'));
+  assert.ok(js.includes('if (duplicates.length) throw new Error(text.batchDuplicate(duplicates[0].line, duplicates[0].name));'));
+  assert.ok(js.includes("const updating = () => state.update?.installing === true;"));
+  assert.ok(js.includes("$('#play').disabled = running ? cancelling : busy() || updating() || !selected?.hasPassword;"));
+  assert.equal((js.match(/if \(busy\(\) \|\| updating\(\) \|\| /g) || []).length, 2);
+});
+
+test('the refresh interval cannot be left empty and the empty footer text wraps instead of being cut', () => {
+  const fs = require('node:fs');
+  const html = fs.readFileSync(path.join(RENDERER_DIR, 'cards.html'), 'utf8');
+  assert.ok(html.includes('<input name="refreshMinutes" type="number" min="0" max="10080" required>'));
+  const css = fs.readFileSync(path.join(RENDERER_DIR, 'cards.css'), 'utf8');
+  assert.ok(css.includes('.selection:has(#selected-label[hidden]) strong { white-space: normal; }'));
+});
+
+test('the stylesheet only loads images the page policy accepts, so the TFT board grid is a file and not inline data', () => {
+  const fs = require('node:fs');
+  const css = fs.readFileSync(path.join(RENDERER_DIR, 'cards.css'), 'utf8');
+  const html = fs.readFileSync(path.join(RENDERER_DIR, 'cards.html'), 'utf8');
+  assert.match(html, /img-src 'self' blob: https:\/\/raw\.communitydragon\.org https:\/\/media\.valorant-api\.com;/);
+  assert.equal(css.includes('data:'), false);
+  for (const [, url] of css.matchAll(/url\(([^)]*)\)/g)) {
+    const clean = url.replace(/^["']|["']$/g, '');
+    if (clean.startsWith('var(') || clean.startsWith('https://raw.communitydragon.org/')) continue;
+    assert.ok(fs.existsSync(path.join(RENDERER_DIR, clean)), clean);
+  }
+  assert.ok(css.includes('.hero-board::before { content: \'\'; position: absolute; inset: -20px; background-image: url(assets/tft-board-grid.svg);'));
+});
+
+test('a cancel shows Cancelling at once and turns the button off until the sign-in really stops', async () => {
+  const fs = require('node:fs');
+  const js = fs.readFileSync(path.join(RENDERER_DIR, 'cards.js'), 'utf8');
+  assert.ok(js.includes('if (!running) state.cancelling = false;'));
+  assert.ok(js.includes('<span class="signing-ring"></span>${esc(state.cancelling ? text.cancelling : text.signingIn)}</span>'));
+  assert.ok(js.includes("$('#play').innerHTML = cancelling ? esc(text.cancelling) : running ? esc(text.cancel) : busy()"));
+  assert.ok(js.includes(['    if (state.cancelling) return;', '    state.cancelling = true;', '    render();', '    return api.cancelSignIn()'].join('\n')));
+  const { TEXT } = await import(pathToFileURL(path.join(RENDERER_DIR, 'cardsText.js')).href);
+  assert.equal(TEXT.pt.cancelling, 'Cancelando…');
+  assert.equal(TEXT.en.cancelling, 'Cancelling…');
 });

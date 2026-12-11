@@ -97,8 +97,21 @@ export function startsSearch(event, typing) {
   return typeof event.key === 'string' && event.key.length === 1 && event.key !== ' ' && !event.ctrlKey && !event.altKey && !event.metaKey && !typing;
 }
 
-export function parseBatch(value, defaults = {}) {
-  const accounts = [], errors = [];
+const folded = value => String(value ?? '').trim().toLowerCase();
+const tagOf = value => folded(value).replace(/^#/, '');
+
+export function sameAccount(account, { gameName = '', tagLine = '', username = '' }) {
+  const login = folded(username), name = folded(gameName);
+  return Boolean(login && folded(account?.username) === login) || Boolean(name && folded(account?.gameName) === name && tagOf(account?.tagLine) === tagOf(tagLine));
+}
+
+export function duplicateOf(accounts, input, editing = null) {
+  if (editing && sameAccount(editing, { username: input.username }) && sameAccount(editing, { gameName: input.gameName, tagLine: input.tagLine })) return null;
+  return accounts.find(account => !(editing && account.id === editing.id) && sameAccount(account, input)) || null;
+}
+
+export function parseBatch(value, defaults = {}, saved = []) {
+  const accounts = [], errors = [], duplicates = [];
   String(value ?? '').split(/\r?\n/).forEach((raw, index) => {
     const line = raw.trim();
     if (!line) return;
@@ -108,7 +121,9 @@ export function parseBatch(value, defaults = {}) {
     const password = second < 0 ? '' : line.slice(second + 1);
     const split = riotId.lastIndexOf('#');
     if (split < 1 || split === riotId.length - 1 || !username || !password) return errors.push(index + 1);
-    accounts.push({ gameName: riotId.slice(0, split).trim(), tagLine: riotId.slice(split + 1).trim(), username, password, ...defaults });
+    const account = { gameName: riotId.slice(0, split).trim(), tagLine: riotId.slice(split + 1).trim(), username, password, ...defaults };
+    if (duplicateOf([...saved, ...accounts], account)) duplicates.push({ line: index + 1, name: `${account.gameName}#${account.tagLine}` });
+    accounts.push(account);
   });
-  return { accounts, errors, tooMany: accounts.length > BATCH_LIMIT };
+  return { accounts, errors, duplicates, tooMany: accounts.length > BATCH_LIMIT };
 }

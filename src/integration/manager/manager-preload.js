@@ -1,5 +1,5 @@
 const CHANNEL = 'ram-manager:invoke';
-const EVENT_CHANNELS = new Set(['account-updated', 'refresh-progress', 'next-refresh', 'sign-in-status', 'sign-in-operation']);
+const EVENT_CHANNELS = new Set(['account-updated', 'refresh-progress', 'next-refresh', 'sign-in-status', 'sign-in-operation', 'update-status']);
 
 function createManagerApi({ ipcRenderer, setInterval: repeat = setInterval, clearInterval: clear = clearInterval, now = Date.now, pollMs = 500, signInTimeoutMs = 600000, onUnload, hidden = () => false, onVisibility } = {}) {
   const listeners = new Map(), waiting = new Map();
@@ -38,6 +38,7 @@ function createManagerApi({ ipcRenderer, setInterval: repeat = setInterval, clea
           for (const account of data.accounts || []) publish('account-updated', account);
           publish('next-refresh', data.nextRefresh);
           publish('sign-in-operation', data.operation);
+          publish('update-status', data.update);
         }
       }
       if (waiting.size) complete(await invoke('operation'));
@@ -94,6 +95,7 @@ function createManagerApi({ ipcRenderer, setInterval: repeat = setInterval, clea
       });
     },
     cancelSignIn: () => invoke('cancelSignIn'),
+    installUpdate: () => invoke('installUpdate'),
     saveSettings: (input) => invoke('saveSettings', [input]),
     minimizeRiot: () => invoke('windowAction', ['minimize']),
     closeRiot: () => invoke('windowAction', ['close']),
@@ -103,6 +105,7 @@ function createManagerApi({ ipcRenderer, setInterval: repeat = setInterval, clea
     onNextRefresh: on('next-refresh'),
     onSignInStatus: on('sign-in-status'),
     onSignInOperation: on('sign-in-operation'),
+    onUpdateStatus: on('update-status'),
   };
   return Object.freeze(api);
 }

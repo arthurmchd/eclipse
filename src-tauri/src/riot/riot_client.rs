@@ -529,7 +529,10 @@ pub fn request_launch(api: &dyn LocalApi, game: &str, log: &dyn Fn(&str)) -> Rio
 }
 
 pub fn report_lines(report: FillReport) -> Vec<String> {
-    vec![format!("input:{}", report.input.name()), format!("remember:{}", report.remember.name()), "ok".to_string()]
+    let mut lines = vec![format!("input:{}", report.input.name())];
+    lines.extend(report.miss.map(|miss| format!("uia-miss:{}", miss.code())));
+    lines.extend([format!("remember:{}", report.remember.name()), "ok".to_string()]);
+    lines
 }
 
 pub fn fill_error(failure: FillFailure) -> RiotError {

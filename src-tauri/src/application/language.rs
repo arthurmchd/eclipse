@@ -7,6 +7,7 @@ pub const DEFAULT_LANGUAGE: &str = "pt";
 
 pub const MESSAGES: &[(&str, &str)] = &[
     ("Sign-in cancelled", "Login cancelado"),
+    ("Cancelling…", "Cancelando…"),
     ("Sign-in failed", "O login falhou"),
     ("Preparing sign-in…", "Preparando o login…"),
     ("Preparing the Riot Client sign-in…", "Preparando o login no Riot Client…"),

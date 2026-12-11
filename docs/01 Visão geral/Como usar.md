@@ -53,7 +53,7 @@ Para a sessão continuar valendo:
 
 Ver [[ADR-020 Riot conectada é encerrada quando fica sem jogo]] e [[ADR-027 Saída da conta pela Riot apaga a sessão guardada]].
 
-Durante o login, o botão Jogar vira **Cancelar**, e os cartões somem assim que a conta entra. Falhas de senha, rede ou limite de tentativas não são repetidas.
+Durante o login, o botão Jogar vira **Cancelar**, e os cartões somem assim que a conta entra. Ao cancelar, o botão mostra **Cancelando…** até o login parar; com o jogo já pedido, isso pode levar uns 15 s, porque o Eclipse espera a Riot responder para fechar o jogo. Se a conta já tinha entrado, o Eclipse guarda a sessão e volta a Riot para a tela de login, com os cartões. Falhas de senha, rede ou limite de tentativas não são repetidas.
 
 O passo a passo técnico está em [[Fluxo de login]].
 

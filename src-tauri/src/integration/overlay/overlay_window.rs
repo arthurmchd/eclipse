@@ -112,7 +112,7 @@ pub fn create<R: Runtime>(app: &AppHandle<R>, host: Arc<ManagerHost>, log: Arc<d
     let cards = window.add_child(
         sealed(WebviewBuilder::new(CARDS_LABEL, WebviewUrl::CustomProtocol(url(CARDS_PAGE))), CARDS_PAGE)
             .initialization_script(bridge_script())
-            .background_color(Color(0xf2, 0xf1, 0xee, 0xff))
+            .background_color(Color(0x11, 0x13, 0x16, 0xff))
             .on_new_window(move |target, _| {
                 if target.scheme() == "https" {
                     let host = host.clone();
@@ -218,15 +218,20 @@ impl<R: Runtime> OverlayWindow for TauriOverlayWindow<R> {
         self.on_main(|hwnd| unsafe {
             ShowWindow(hwnd as _, SW_HIDE);
         });
-        self.set_memory(false);
     }
 
     fn set_resting(&self, resting: bool) {
         self.resting.store(resting, Ordering::SeqCst);
+        if !resting {
+            self.set_memory(true);
+        }
         let [cards, cover, toggle] = shown_webviews(resting, self.cover_on.load(Ordering::SeqCst), self.toggle_on.load(Ordering::SeqCst));
         set_shown(&self.cards, cards);
         set_shown(&self.cover, cover);
         set_shown(&self.toggle, toggle);
+        if resting {
+            self.set_memory(false);
+        }
     }
 
     fn set_cover_visible(&self, visible: bool) {

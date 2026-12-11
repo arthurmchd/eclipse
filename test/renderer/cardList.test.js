@@ -167,3 +167,26 @@ test('no account starts selected, a second click on the selected one clears it, 
   assert.equal(keptSelection('z', shown), null);
   assert.equal(keptSelection('a', []), null);
 });
+
+test('an account is the same one when the login or the Riot ID match, ignoring case and spaces', async () => {
+  const { sameAccount, duplicateOf } = await load('cardList.js');
+  const saved = [{ id: 'a', gameName: 'Lux Main', tagLine: 'EUW', username: 'gm_lux' }, { id: 'b', gameName: 'Fox', tagLine: 'BR1', username: 'fox' }];
+  assert.equal(sameAccount(saved[0], { gameName: 'Other', tagLine: 'NA1', username: ' GM_LUX ' }), true);
+  assert.equal(sameAccount(saved[0], { gameName: 'lux main', tagLine: '#euw', username: 'new' }), true);
+  assert.equal(sameAccount(saved[0], { gameName: 'Lux Main', tagLine: 'NA1', username: 'new' }), false);
+  assert.equal(sameAccount(saved[0], { gameName: '', tagLine: '', username: '' }), false);
+  assert.equal(duplicateOf(saved, { gameName: 'New', tagLine: 'BR1', username: 'FOX' })?.id, 'b');
+  assert.equal(duplicateOf(saved, { gameName: 'New', tagLine: 'BR1', username: 'new' }), null);
+  assert.equal(duplicateOf(saved, { gameName: 'Lux Main', tagLine: 'EUW', username: 'gm_lux' }, saved[0]), null);
+  assert.equal(duplicateOf(saved, { gameName: 'Lux Main', tagLine: 'EUW', username: 'fox' }, saved[0])?.id, 'b');
+  assert.equal(duplicateOf([...saved, { id: 'c', gameName: 'Lux Main', tagLine: 'EUW', username: 'gm_lux' }], { gameName: 'Lux Main', tagLine: 'EUW', username: 'gm_lux', games: ['val'] }, saved[0]), null);
+});
+
+test('a batch points at the first line that repeats a saved account or an earlier line', async () => {
+  const { parseBatch } = await load('cardList.js');
+  const saved = [{ id: 'a', gameName: 'Lux Main', tagLine: 'EUW', username: 'gm_lux' }];
+  const result = parseBatch(['Novo#BR1;novo;p', 'Outro#BR1;NOVO;p', 'lux main#euw;x;p', 'Livre#BR1;livre;p'].join('\n'), {}, saved);
+  assert.deepEqual(result.duplicates, [{ line: 2, name: 'Outro#BR1' }, { line: 3, name: 'lux main#euw' }]);
+  assert.equal(result.accounts.length, 4);
+  assert.deepEqual(parseBatch('Novo#BR1;novo;p').duplicates, []);
+});

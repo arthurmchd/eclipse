@@ -150,16 +150,10 @@ fn the_card_layout_is_plates_by_default_and_only_list_when_saved() {
 }
 
 #[test]
-fn the_page_theme_is_light_by_default_and_only_dark_when_saved() {
+fn an_old_saved_page_theme_is_ignored_because_the_page_is_always_dark() {
     let (_dir, mut store) = temporary_store();
-    assert!(store.data.settings.get("pageTheme").is_none());
-    assert_eq!(store.public_settings()["pageTheme"], "light");
-    let settings = store.update_settings(SettingsInput { page_theme: Some("dark".into()), ..SettingsInput::default() }).unwrap();
-    assert_eq!(settings["pageTheme"], "dark");
-    let settings = store.update_settings(SettingsInput { refresh_minutes: Some(10.0), ..SettingsInput::default() }).unwrap();
-    assert_eq!(settings["pageTheme"], "dark");
-    store.data.settings.insert("pageTheme".into(), json!("black"));
-    assert_eq!(store.public_settings()["pageTheme"], "light");
+    store.data.settings.insert("pageTheme".into(), json!("light"));
+    assert!(store.public_settings().get("pageTheme").is_none());
 }
 
 #[test]

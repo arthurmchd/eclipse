@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { pathToFileURL } = require('node:url');
-const { OVERLAY_COVER_FILE, OVERLAY_COVER_SCRIPT_FILE } = require('../../../src/paths');
+const { OVERLAY_COVER_FILE, OVERLAY_COVER_SCRIPT_FILE, OVERLAY_COVER_STYLE_FILE } = require('../../../src/paths');
 
 const load = () => import(pathToFileURL(OVERLAY_COVER_SCRIPT_FILE).href);
 const states = (view) => view.rows.map((row) => row.state);
@@ -48,4 +48,41 @@ test('the cover page loads only its own module and style under a closed policy',
   assert.deepEqual([...html.matchAll(/<script[^>]*>/g)].map((match) => match[0]), ['<script type="module" src="cover.js">']);
   const script = fs.readFileSync(OVERLAY_COVER_SCRIPT_FILE, 'utf8');
   assert.doesNotMatch(script, /innerHTML|insertAdjacentHTML|outerHTML|eval\(|invoke|__TAURI/);
+});
+
+const fakeNode = (tag, className) => {
+  const node = { tag, className: className || '', textContent: '', hidden: false, children: [], writes: 0 };
+  node.append = (...items) => { node.children.push(...items); };
+  return new Proxy(node, { set(target, key, value) { if (key === 'textContent') target.writes += 1; target[key] = value; return true; } });
+};
+
+test('a new status updates the rows in place so the pulse and the transitions keep running', async () => {
+  const { coverView, paintRows } = await load();
+  const list = fakeNode('ol');
+  const slots = paintRows(list, coverView({ step: 'prepare', game: 'lol', detail: 'Fechando a Riot…' }, 'pt').rows, fakeNode);
+  assert.equal(list.children.length, 4);
+  const marks = slots.map((slot) => slot.mark);
+  const items = [...list.children];
+  assert.deepEqual(items.map((item) => item.className), ['current', 'next', 'next', 'next']);
+  assert.equal(slots[0].detail.textContent, 'Fechando a Riot…');
+  assert.deepEqual(slots.map((slot) => slot.detail.hidden), [false, true, true, true]);
+  const writes = slots[1].label.writes;
+  paintRows(list, coverView({ step: 'prepare', game: 'lol', detail: 'Abrindo a Riot…' }, 'pt').rows, fakeNode, slots);
+  assert.equal(slots[0].detail.textContent, 'Abrindo a Riot…');
+  assert.equal(slots[1].label.writes, writes);
+  paintRows(list, coverView({ step: 'sign_in', game: 'lol', detail: 'com a sessão salva' }, 'pt').rows, fakeNode, slots);
+  assert.equal(list.children.length, 4);
+  assert.deepEqual([...list.children], items);
+  assert.deepEqual(slots.map((slot) => slot.mark), marks);
+  assert.deepEqual(items.map((item) => item.className), ['done', 'current', 'next', 'next']);
+  assert.deepEqual(slots.map((slot) => slot.detail.textContent), ['Riot pronta', 'com a sessão salva', '', '']);
+});
+
+test('the current step pulses with a ring the compositor can run and finished steps fill the line', () => {
+  const css = fs.readFileSync(OVERLAY_COVER_STYLE_FILE, 'utf8');
+  assert.match(css, /\.current \.mark::after \{[^}]*animation: ring/);
+  assert.match(css, /@keyframes ring \{[^\n]*transform[^\n]*opacity/);
+  assert.doesNotMatch(css, /box-shadow/);
+  assert.match(css, /\.done \.line::after \{ transform: scaleY\(1\); \}/);
+  assert.match(css, /prefers-reduced-motion: reduce\) \{[^\n]*\.current \.mark::after \{ display: none; \}/);
 });

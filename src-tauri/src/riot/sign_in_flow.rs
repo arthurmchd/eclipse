@@ -12,6 +12,7 @@ pub const RELAUNCH_INTERVAL_MS: u64 = 15_000;
 pub const TERMS_GRACE_MS: u64 = 20_000;
 pub const TERMS_RETRY_MS: u64 = 3_000;
 pub const INPUT_METHODS: [&str; 2] = ["input:uia", "input:keys"];
+pub const UIA_MISSES: [&str; 4] = ["uia-miss:process", "uia-miss:fields", "uia-miss:settle", "uia-miss:error"];
 pub const GAMES: [&str; 6] = ["lol", "tft", "val", "2xko", "lor", "riot"];
 pub const STEPS: [&str; 5] = ["prepare", "sign_in", "verify", "launch", "done"];
 pub const SLOW_GAME: &str = "The game is taking longer to open or is updating…";
@@ -212,6 +213,9 @@ struct Flow<'a> {
     restored_yaml: Option<String>,
     interface_open: bool,
     logged_challenge: Option<Option<ChallengeSource>>,
+    riot_hidden: bool,
+    game_requested: bool,
+    account_signed_in: bool,
 }
 
 impl<'a> Flow<'a> {
@@ -259,6 +263,7 @@ impl<'a> Flow<'a> {
         if !self.interface_open {
             self.io.open_visible_interface(&self.exe, self.request.cancel, &self.quiet_log())?;
             self.interface_open = true;
+            self.riot_hidden = false;
         }
         self.io.reveal()
     }
@@ -372,6 +377,7 @@ impl<'a> Flow<'a> {
     }
 
     fn leave_signed_in_account(&mut self) -> RiotResult<()> {
+        self.riot_hidden = true;
         let closed = self.io.close_everything(&self.quiet_log())?;
         self.check()?;
         (self.request.on_closed)(&closed)?;
@@ -385,6 +391,7 @@ impl<'a> Flow<'a> {
     fn start_services(&mut self) -> RiotResult<()> {
         self.step_status("Starting Riot services in the background…", Step::Prepare);
         self.check()?;
+        self.riot_hidden = true;
         self.io.launch_product(&self.exe, false)?;
         let io = self.io;
         if wait(io, self.request.cancel, || io.session_state(), 45_000, 500)?.is_none() {
@@ -403,6 +410,7 @@ impl<'a> Flow<'a> {
         }
         io.open_visible_interface(&self.exe, self.request.cancel, &self.quiet_log())?;
         self.interface_open = true;
+        self.riot_hidden = false;
         Ok(())
     }
 
@@ -448,6 +456,7 @@ impl<'a> Flow<'a> {
         self.check()?;
         if !ready {
             let quiet = self.quiet_log();
+            self.game_requested = true;
             let mut launch = io.request_launch(game, &quiet)?;
             let mut requested_at = io.now();
             let mut updating = false;
@@ -547,6 +556,7 @@ impl<'a> Flow<'a> {
             self.prepare_visible_login(games_open, signed_in, Step::Prepare)?;
         } else {
             self.step_status("Closing Riot Client in the background…", Step::Prepare);
+            self.riot_hidden = true;
             let closed = io.close_everything(&self.quiet_log())?;
             self.check()?;
             (request.on_closed)(&closed)?;
@@ -603,6 +613,7 @@ impl<'a> Flow<'a> {
                 let lines = io.type_credentials(&typed, request.cancel, &self.quiet_log())?;
                 self.automatic_check_until = io.now() + AUTOMATIC_CHECK_GRACE_MS;
                 let mut summary: Vec<&str> = lines.iter().map(String::as_str).find(|line| INPUT_METHODS.contains(line)).into_iter().collect();
+                summary.extend(lines.iter().map(String::as_str).filter(|line| UIA_MISSES.contains(line)));
                 let remembered: Vec<&str> = lines.iter().map(String::as_str).filter(|line| line.starts_with("remember:")).collect();
                 if remembered.is_empty() { summary.push("remember state unavailable") } else { summary.extend(remembered) }
                 self.log(&format!("credentials entered ({})", summary.join(", ")))?;
@@ -640,6 +651,7 @@ impl<'a> Flow<'a> {
         self.native_authentication_complete = true;
         self.native_attention_pending = false;
         self.manual_attention = false;
+        self.account_signed_in = true;
         self.signed_in_status("Signed in. Preparing the game…", Step::Verify);
         self.result.riot_id = wait(io, request.cancel, || io.active_riot_id(), 8000, 500)?;
         let Some(riot_id) = self.result.riot_id.clone() else {
@@ -653,6 +665,7 @@ impl<'a> Flow<'a> {
             self.keep_session()?;
             if !self.interface_open {
                 io.open_visible_interface(&self.exe, request.cancel, &self.quiet_log())?;
+                self.riot_hidden = false;
             }
             io.reveal()?;
             self.result.client_opened = true;
@@ -672,6 +685,55 @@ impl<'a> Flow<'a> {
             error.native_client = true;
         }
         error.session_rejected = self.result.session_rejected;
+    }
+
+    fn release_after_cancel(&mut self) -> RiotResult<()> {
+        let quiet = self.quiet_log();
+        let closed = self.io.close_everything(&quiet)?;
+        (self.request.on_closed)(&closed)?;
+        if let Some(yaml) = closed.yaml.as_deref().filter(|yaml| self.io.has_persisted_login(Some(yaml))) {
+            self.io.write_settings_yaml(&self.io.strip_persisted_login(yaml))?;
+        }
+        self.riot_hidden = true;
+        let io = self.io;
+        io.launch_product(&self.exe, true)?;
+        if wait(io, None, || io.session_state(), 45_000, 500)?.is_none() {
+            return Err(RiotError::new("The Riot Client did not start"));
+        }
+        io.open_visible_interface(&self.exe, None, &quiet)?;
+        self.riot_hidden = false;
+        Ok(())
+    }
+
+    fn after_cancel(&mut self) {
+        if self.game_requested {
+            if self.io.close_games().is_ok() {
+                let _ = self.log("closed the game that was starting");
+            }
+        } else if !self.riot_hidden {
+            return;
+        }
+        if self.account_signed_in && self.io.is_authorized().unwrap_or(false) {
+            match self.release_after_cancel() {
+                Ok(()) => {
+                    let _ = self.io.reveal();
+                    let _ = self.log("kept the session and reopened the Riot at the sign-in screen after the cancel");
+                    return;
+                }
+                Err(_) => {
+                    let _ = self.log("could not release the signed-in account after the cancel");
+                }
+            }
+        }
+        if self.riot_hidden {
+            if self.io.open_visible_interface(&self.exe, None, &self.quiet_log()).is_err() {
+                let _ = self.log("could not show the Riot Client after the cancel");
+                return;
+            }
+            self.riot_hidden = false;
+        }
+        let _ = self.io.reveal();
+        let _ = self.log("left the Riot Client open after the cancel");
     }
 }
 
@@ -696,11 +758,17 @@ pub fn sign_in(io: &dyn SignInIo, request: &SignInRequest) -> RiotResult<SignInO
         restored_yaml: None,
         interface_open: false,
         logged_challenge: None,
+        riot_hidden: false,
+        game_requested: false,
+        account_signed_in: false,
     };
     match flow.run() {
         Ok(()) => Ok(flow.result),
         Err(mut error) => {
             flow.recover(&mut error);
+            if request.cancel.is_some_and(Cancel::is_cancelled) {
+                flow.after_cancel();
+            }
             Err(error)
         }
     }

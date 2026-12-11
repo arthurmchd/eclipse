@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use eclipse::platform::windows::login_form::{FillFailure, FillReport, InputMethod, LoginForm, Remember};
+use eclipse::platform::windows::login_form::{AutomationMiss, FillFailure, FillReport, InputMethod, LoginForm, Remember};
 use eclipse::riot::riot_client::{
     authorization_of, close_everything, detect_client_path_with, fill_error, fill_error_for, fill_login_form, has_persisted_login, lockfile_change, persisted_riot_id, persisted_subject,
     replace_file_with, report_lines, request_launch, running_games_in, settings_change, skip_stay_signed_in_notice, start_client, strip_persisted_login, taskkill_args, CloseIo, DiskFiles, SettingsFiles, StartIo, FALLBACK_CLIENT, QUIT,
@@ -661,8 +661,11 @@ fn the_watchers_react_only_to_the_riot_settings_and_the_riot_lockfile() {
 
 #[test]
 fn a_filled_form_reports_how_it_was_filled_and_the_box_and_failures_become_fixed_text() {
-    assert_eq!(report_lines(FillReport { input: InputMethod::Automation, remember: Remember::On }), ["input:uia", "remember:on", "ok"]);
-    assert_eq!(report_lines(FillReport { input: InputMethod::Keys, remember: Remember::Unknown }), ["input:keys", "remember:unknown", "ok"]);
+    assert_eq!(report_lines(FillReport { input: InputMethod::Automation, remember: Remember::On, miss: None }), ["input:uia", "remember:on", "ok"]);
+    assert_eq!(report_lines(FillReport { input: InputMethod::Keys, remember: Remember::Unknown, miss: None }), ["input:keys", "remember:unknown", "ok"]);
+    assert_eq!(report_lines(FillReport { input: InputMethod::Keys, remember: Remember::Off, miss: Some(AutomationMiss::NoFields) }), ["input:keys", "uia-miss:fields", "remember:off", "ok"]);
+    let codes: Vec<&str> = [AutomationMiss::NoProcess, AutomationMiss::NoFields, AutomationMiss::NotSettled, AutomationMiss::Failed].into_iter().map(AutomationMiss::code).collect();
+    assert_eq!(codes, ["process", "fields", "settle", "error"]);
     let cases = [
         (FillFailure::WindowNotFound, "The Riot Client window did not open"),
         (FillFailure::FormNotReady, "The Riot Client sign-in screen did not load. Finish signing in there"),
@@ -698,7 +701,7 @@ fn typed() -> TypeRequest {
 
 #[test]
 fn the_credentials_go_straight_to_the_native_form_and_a_cancelled_sign_in_never_touches_it() {
-    let filled = form(Ok(FillReport { input: InputMethod::Automation, remember: Remember::Off }));
+    let filled = form(Ok(FillReport { input: InputMethod::Automation, remember: Remember::Off, miss: None }));
     let lines = RefCell::new(Vec::<String>::new());
     let log = |line: &str| lines.borrow_mut().push(line.to_string());
     assert_eq!(fill_login_form(&filled, &typed(), Some(RiotVersion([143, 0, 14, 5311])), None, &log).unwrap(), ["input:uia", "remember:off", "ok"]);
@@ -708,7 +711,7 @@ fn the_credentials_go_straight_to_the_native_form_and_a_cancelled_sign_in_never_
     assert!(fill_login_form(&gone, &typed(), None, None, &log).unwrap_err().is_cancelled());
     let cancel = Cancel::new();
     cancel.cancel();
-    let never = form(Ok(FillReport { input: InputMethod::Keys, remember: Remember::On }));
+    let never = form(Ok(FillReport { input: InputMethod::Keys, remember: Remember::On, miss: None }));
     assert!(fill_login_form(&never, &typed(), None, Some(&cancel), &log).unwrap_err().is_cancelled());
     assert!(never.calls.lock().unwrap().is_empty());
     assert_eq!(lines.borrow().len(), 2);

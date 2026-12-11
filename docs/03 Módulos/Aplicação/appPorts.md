@@ -32,7 +32,9 @@ tags: [módulo, tauri]
 
 ## Invariantes e decisões
 
+- **Sem login durante a atualização (2.39.1).** 2026-12-11, achado no teste como usuário: o [[updates]] já recusava instalar durante um login, mas o contrário não existia; um login começado enquanto o Setup baixava era cortado quando o Setup fechava o Eclipse. `start_sign_in` lê `update_status` e, com `installing: true`, recusa com 409 e `UPDATING` antes de chamar o [[signInService]]. Os cartões também desligam o Jogar ([[cards]]).
 - **Jogos abertos (2026-11-19).** `running_games_json` devolve também `tft`, `2xko` e `lor`; os cartões pedem confirmação antes de trocar de conta com qualquer um aberto ([[ADR-038 TFT, 2XKO e Runeterra no Eclipse]]).
+- **`update_status` e `install_update`.** Desde a 2.33.0, fechos montados pelo [[main]] sobre o [[updates]]: o status atual em JSON e o pedido de instalação, que responde `{ ok: true }` e instala numa thread, ou `{ ok: false, reason: "busy" | "none" }` ([[ADR-054 Aviso de atualização nos cartões]]).
 - **`startup`.** Desde 2026-11-21, um fecho `Fn(Option<bool>) -> Option<bool>` montado pelo [[main]] sobre o [[startWithWindows]]: `None` lê, `Some` liga ou desliga, e devolve `None` fora do app instalado. É o `start_with_windows` do `ManagerPorts`.
 - **`seenAccount`.** Desde 2026-11-15, `init_context` inclui o último Riot ID não salvo visto pelo [[rankWatcher]], quando há; o [[managerService]] tira se ele já estiver salvo.
 - **Um login recusado volta como conflito (409)**, com a mensagem do [[signInService]], que já não leva dados da conta.

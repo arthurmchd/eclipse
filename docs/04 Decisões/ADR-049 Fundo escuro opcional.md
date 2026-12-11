@@ -1,11 +1,13 @@
 ---
 tipo: decisão
-status: aceita
+status: substituída
 data: 2026-11-23
 tags: [adr, interface]
 ---
 
 # ADR-049 Fundo escuro opcional
+
+Substituída em 2026-11-29 pela [[ADR-056 Só o fundo escuro]]: o fundo escuro ficou fixo e o botão saiu.
 
 ## Contexto
 

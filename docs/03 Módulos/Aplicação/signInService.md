@@ -40,6 +40,7 @@ Operação: `{ id, operationId, accountId, game, status, text, needsAttention, n
 
 ## Invariantes e decisões
 
+- **"Cancelando…" na hora (2.39.2).** 2026-12-11, achado no teste na Riot real: o cancelamento esperava a resposta do pedido do jogo (até uns 15 s) sem nada mudar na tela. `cancel` agora troca o texto da operação em andamento por `CANCELLING` ("Cancelling…", traduzido pelo [[language]]), tira o pedido de atenção e publica a operação; a cobertura mostra o texto na etapa atual. Depois do cancelamento, `report` só escreve no log: uma mensagem de etapa atrasada não apaga o "Cancelando…".
 - **`signInCount` conta as entradas (2026-11-15).** Cada login que termina em sucesso (jogo aberto, ou só a Riot no `riot`) soma 1. `lastPlayed` e `lastGame` continuam só para jogo aberto.
 - **Sucesso sem jogo só para `riot`.** Desde 2026-11-04, `riot` é aceito junto de `lol`, `tft` e `val`. A operação só termina `succeeded` com `gameStarted`, ou, para `riot`, com `clientOpened` (texto "Riot Client opened"). `clientOpened` num jogo não conta como sucesso. Sem jogo aberto, `lastPlayed` e `lastGame` não mudam; sessão, conta atual e Riot ID são gravados normalmente. Ver [[signInFlow]].
 - **Etapa do login (2026-11-25, 2.30.0, [[ADR-053 Etapas do login na tela até o jogo abrir]]).** A operação começa em `prepare`, cada status copia a etapa do [[signInFlow]], o sucesso termina em `done`, e falha ou cancelamento guardam a etapa em que pararam. O [[riotOverlay]] usa a etapa para a lista da [[overlayCover]].

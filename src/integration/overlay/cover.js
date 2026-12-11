@@ -51,6 +51,40 @@ const element = (tag, className, text) => {
   return node;
 };
 
+const stepRow = (make) => {
+  const item = make('li', 'next');
+  const rail = make('span', 'rail');
+  const mark = make('span', 'mark');
+  rail.append(mark, make('span', 'line'));
+  const body = make('span', 'body');
+  const label = make('span', 'label');
+  const detail = make('span', 'detail');
+  body.append(label, detail);
+  item.append(rail, body);
+  return { item, mark, label, detail };
+};
+
+const write = (node, text) => {
+  if (node.textContent !== text) node.textContent = text;
+};
+
+export const paintRows = (list, rows, make, slots = []) => {
+  while (slots.length < rows.length) {
+    const slot = stepRow(make);
+    list.append(slot.item);
+    slots.push(slot);
+  }
+  rows.forEach((row, index) => {
+    const slot = slots[index];
+    if (slot.item.className !== row.state) slot.item.className = row.state;
+    write(slot.mark, row.number);
+    write(slot.label, row.label);
+    write(slot.detail, row.detail);
+    slot.detail.hidden = !row.detail;
+  });
+  return slots;
+};
+
 const start = (bridge) => {
   const view = { language: 'pt', steps: null };
   const $ = (id) => document.getElementById(id);
@@ -58,24 +92,16 @@ const start = (bridge) => {
   const drop = () => { logo.hidden = true; };
   logo.addEventListener('error', drop);
   if (logo.complete && logo.naturalWidth === 0) drop();
+  const slots = [];
   const render = () => {
     document.documentElement.lang = view.language === 'en' ? 'en' : 'pt-BR';
     $('waiting').hidden = !!view.steps;
     $('steps').hidden = !view.steps;
     if (!view.steps) return;
     const shown = coverView(view.steps, view.language);
-    $('title').textContent = shown.title;
-    $('game').textContent = shown.game;
-    $('list').replaceChildren(...shown.rows.map((row) => {
-      const item = element('li', row.state);
-      const rail = element('span', 'rail');
-      rail.append(element('span', 'mark', row.number), element('span', 'line'));
-      const body = element('span', 'body');
-      body.append(element('span', 'label', row.label));
-      if (row.detail) body.append(element('span', 'detail', row.detail));
-      item.append(rail, body);
-      return item;
-    }));
+    write($('title'), shown.title);
+    write($('game'), shown.game);
+    paintRows($('list'), shown.rows, element, slots);
   };
   bridge.onLanguage((language) => {
     view.language = language;

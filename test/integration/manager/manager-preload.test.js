@@ -27,6 +27,7 @@ test('the preload exposes fixed account methods and preserves their argument sha
   await f.api.minimizeRiot('close');
   await f.api.closeRiot();
   await f.api.dragRiot(10, 20);
+  await f.api.installUpdate('2.99.0', 'https://example.invalid/x.exe');
   assert.equal(f.api.revealRiot, undefined);
   assert.equal(f.api.setModal, undefined);
   for (const name of ['copy', 'closeManager', 'patchAccount', 'forgetSession', 'showRiotClient', 'pickClientPath', 'openDataFolder']) assert.equal(f.api[name], undefined);
@@ -36,6 +37,7 @@ test('the preload exposes fixed account methods and preserves their argument sha
     ['pinAccount', ['synthetic-id', true]],
     ['reorderAccounts', [['b', 'a']]],
     ['windowAction', ['minimize']], ['windowAction', ['close']], ['windowAction', ['drag']],
+    ['installUpdate', []],
   ]);
   f.unload();
 });
@@ -154,4 +156,21 @@ test('a hidden view stops asking for events unless a sign-in is waiting and asks
   visibility();
   await flush();
   assert.equal(asked(), after + 2);
+});
+
+test('the update status arrives on its own channel and again after a resynchronization', async () => {
+  let round = 0;
+  const f = fixture(async (method) => {
+    if (method === 'init') return { eventCursor: 0, update: { version: '2.40.0', installing: false } };
+    if (method === 'events') return ++round === 1
+      ? { cursor: 1, events: [{ id: 1, channel: 'update-status', payload: { version: '2.40.0', installing: true } }] }
+      : { cursor: 5, reset: true, events: [] };
+  });
+  await f.api.init();
+  const statuses = [];
+  f.api.onUpdateStatus((value) => statuses.push(value));
+  await f.tick();
+  await f.tick();
+  assert.deepEqual(statuses, [{ version: '2.40.0', installing: true }, { version: '2.40.0', installing: false }]);
+  f.unload();
 });

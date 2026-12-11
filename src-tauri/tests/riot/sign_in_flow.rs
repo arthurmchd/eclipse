@@ -772,6 +772,8 @@ fn the_sign_in_log_says_how_the_form_was_filled_only_with_names_from_a_fixed_lis
     for (lines, expected) in [
         (vec!["input:uia", "remember:on", "ok"], "credentials entered (input:uia, remember:on)"),
         (vec!["input:keys", "remember:off", "ok"], "credentials entered (input:keys, remember:off)"),
+        (vec!["input:keys", "uia-miss:fields", "remember:off", "ok"], "credentials entered (input:keys, uia-miss:fields, remember:off)"),
+        (vec!["input:keys", "uia-miss:secret", "remember:off", "ok"], "credentials entered (input:keys, remember:off)"),
         (vec!["input:secret", "remember:on", "ok"], "credentials entered (remember:on)"),
         (vec!["input:uia", "ok"], "credentials entered (input:uia, remember state unavailable)"),
     ] {
@@ -1791,4 +1793,76 @@ fn any_other_launch_refusal_shows_the_riot_window_once() {
     assert_eq!(f.attention().iter().filter(|text| text.as_str() == LAUNCH_REFUSED).count(), 1);
     assert_eq!(after_launch_request(&f).iter().filter(|event| *event == "reveal").count(), 1);
     assert!(f.slow_game().is_empty());
+}
+
+#[test]
+fn cancelling_while_riot_restarts_in_the_background_brings_its_window_back_instead_of_leaving_it_closed() {
+    let mut f = fixture();
+    f.on_launch_product = Box::new(|f: &Fake, visible: bool| {
+        f.event(if visible { "launch visible" } else { "launch" });
+        if !visible {
+            f.cancel.cancel();
+        }
+        Ok(())
+    });
+    assert!(error_of(f.run()).is_cancelled());
+    assert!(f.at("visible-interface") > f.at("launch"));
+    assert_eq!(f.last_event(), "reveal");
+    assert!(!f.has("close-games"));
+    assert!(!f.has("request-launch"));
+    assert!(f.logs().iter().any(|line| line == "left the Riot Client open after the cancel"));
+}
+
+#[test]
+fn cancelling_while_the_game_starts_closes_the_game_and_reopens_the_riot_at_the_sign_in_screen_keeping_the_session() {
+    let mut f = restore();
+    f.on_request_launch = Box::new(|f: &Fake, _: &str| {
+        f.event("request-launch");
+        f.cancel.cancel();
+        Ok(LaunchAnswer { status: 200, error_code: None })
+    });
+    f.on_close_everything = Box::new(|f: &Fake| {
+        f.event("closed");
+        Ok(Closed { yaml: Some("token:signed-in".into()), ..Closed::default() })
+    });
+    let kept = Rc::new(Cell::new(0));
+    let counted = kept.clone();
+    f.opts.on_closed = Box::new(move |_: &Fake, closed: &Closed| {
+        if closed.yaml.as_deref() == Some("token:signed-in") {
+            counted.set(counted.get() + 1);
+        }
+        Ok(())
+    });
+    assert!(error_of(f.run()).is_cancelled());
+    let events = f.events();
+    let cancel_at = f.at("close-games");
+    assert!(cancel_at > f.at("request-launch"));
+    let after: Vec<&String> = events[cancel_at..].iter().collect();
+    let position = |name: &str| after.iter().position(|event| event.as_str() == name).unwrap_or_else(|| panic!("{name} {after:?}"));
+    assert!(position("closed") < position("write stripped"));
+    assert!(position("write stripped") < position("launch visible"));
+    assert!(position("launch visible") < position("visible-interface"));
+    assert_eq!(f.last_event(), "reveal");
+    assert_eq!(kept.get(), 2);
+    assert!(!f.has("close-client-window"));
+    assert!(f.logs().iter().any(|line| line == "closed the game that was starting"));
+    assert!(f.logs().iter().any(|line| line == "kept the session and reopened the Riot at the sign-in screen after the cancel"));
+    assert!(!f.logs().iter().any(|line| line == "left the Riot Client open after the cancel"));
+}
+
+#[test]
+fn cancelling_before_the_account_signs_in_keeps_the_old_way_and_never_closes_the_riot_again() {
+    let mut f = restore();
+    f.on_launch_product = Box::new(|f: &Fake, visible: bool| {
+        f.event(if visible { "launch visible" } else { "launch" });
+        if !visible {
+            f.authorized.set(true);
+            f.cancel.cancel();
+        }
+        Ok(())
+    });
+    assert!(error_of(f.run()).is_cancelled());
+    assert_eq!(f.count("closed"), 1);
+    assert!(!f.has("launch visible"));
+    assert!(f.logs().iter().any(|line| line == "left the Riot Client open after the cancel"));
 }

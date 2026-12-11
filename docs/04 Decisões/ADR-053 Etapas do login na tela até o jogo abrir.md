@@ -71,6 +71,8 @@ O [[riotWindowObserver]] lê um ponto da coluna de login (`PANEL`) para saber se
 - **Depois que a conta entra, o furo fecha.** Com `signedIn` na operação, a cobertura ocupa a coluna inteira, e o ponto lido passa a ser o fundo do próprio Eclipse.
 - **Depois que a conta entra, os pedidos da Riot vêm do fluxo.** O que precisa do usuário nessa fase chega como `needsAttention` pela sessão do jogador. Um aviso desconhecido da Riot fica coberto até o prazo do fluxo acabar; aí a operação falha e a Riot aparece.
 
+Revisto na 2.39.3 pela [[ADR-057 Coluna fechada durante todo o login]]: o furo fica fechado durante o login inteiro, não só depois de a conta entrar.
+
 ### Linha do tempo e logo da Riot (acrescentado na 2.31.0)
 
 O usuário escolheu, entre seis opções desenhadas, a linha do tempo: etapas numeradas ligadas por uma linha, a feita com um resumo ("Riot pronta", "Conta conectada", "Riot ID conferido"), a atual com o texto do status em vermelho e a borda pulsando, e as próximas em cinza. Também pediu o logo da Riot "exatamente no mesmo lugar e tamanho" do Riot Client. O logo vem da instalação da própria Riot ([[riotLogo]]), nunca do Setup, e fica no ponto que o CSS da Riot dá à coluna de login (143,5 × 64, 113 × 32 numa coluna de 400).

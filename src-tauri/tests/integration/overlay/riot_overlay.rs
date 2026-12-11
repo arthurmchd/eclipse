@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use eclipse::integration::overlay::overlay_cover::CoverSteps;
 use eclipse::integration::overlay::overlay_toggle::toggle_rect;
 use eclipse::integration::overlay::riot_overlay::{
-    cards_left, cards_rect, corner_insets, corner_radius, cover_rect, overlay_bounds, overlay_shape, top_edge, OverlayHooks, OverlayObserver, OverlayWindow, Rect, RiotOverlay, ShapeOptions, Size, CHECK_FRESH_MS, LAYOUT_MS, REST_AFTER_MS,
+    cards_left, cards_rect, corner_insets, corner_radius, cover_rect, overlay_bounds, overlay_shape, top_edge, OverlayHooks, OverlayObserver, OverlayWindow, Rect, RiotOverlay, ShapeOptions, Size, CHECK_FRESH_MS, COVER_PAINT_MS, LAYOUT_MS, REST_AFTER_MS,
 };
 use eclipse::platform::windows::riot_window_observer::{Target, PANEL_POINT};
 use eclipse::riot::riot_app_controls::CloseMode;
@@ -199,6 +199,10 @@ impl Setup {
 
     fn checks(&self) {
         self.timers.run_all(0, 20);
+    }
+
+    fn paint(&self) {
+        self.timers.run_all(COVER_PAINT_MS, 5);
     }
 
     fn tick(&self) {
@@ -681,7 +685,9 @@ fn while_a_sign_in_runs_the_login_column_is_covered_and_the_toggle_hidden_until_
     setup.overlay.set_operation(&json!({ "status": "running" }));
     setup.overlay.start(setup.observer.clone());
     let visible: Vec<String> = setup.window.events().into_iter().filter(|event| event.starts_with("cover") || event.starts_with("toggle")).collect();
-    assert_eq!(&visible[visible.len() - 2..], ["cover true", "toggle false"]);
+    assert_eq!(&visible[visible.len() - 2..], ["cover true", "toggle true"]);
+    setup.paint();
+    assert_eq!(setup.window.events().last().map(String::as_str), Some("toggle false"));
     setup.sample(Some(cornered(8)));
     setup.checks();
     assert!(setup.window.visible());
@@ -702,6 +708,9 @@ fn while_a_sign_in_runs_the_login_column_is_covered_and_the_toggle_hidden_until_
     assert_eq!(setup.window.events(), ["shape", "cover false", "toggle true"]);
     setup.window.clear();
     setup.overlay.set_operation(&json!({ "status": "running", "needsAttention": false }));
+    assert_eq!(setup.window.region(), open);
+    assert_eq!(setup.window.events(), ["cover true"]);
+    setup.paint();
     assert_eq!(setup.window.region(), covered);
     assert_eq!(setup.window.events(), ["cover true", "toggle false", "shape"]);
     setup.overlay.set_hidden(true);
@@ -717,6 +726,7 @@ fn while_a_sign_in_runs_the_login_column_is_covered_and_the_toggle_hidden_until_
     setup.window.clear();
     for status in ["succeeded", "failed", "cancelled"] {
         setup.overlay.set_operation(&json!({ "status": "running" }));
+        setup.paint();
         assert_eq!(setup.window.region(), covered);
         setup.overlay.set_operation(&json!({ "status": status, "needsAttention": status == "failed" }));
         assert_eq!(setup.window.region(), open);
@@ -773,6 +783,7 @@ fn the_toggle_leaves_with_the_riot_sign_in_form_comes_back_with_it_and_with_the_
     setup.window.clear();
     setup.overlay.set_operation(&json!({ "status": "running" }));
     setup.sample(Some(gone.clone()));
+    setup.paint();
     assert_eq!(setup.window.events(), ["steps prepare lol", "cover true", "toggle false", "shape", "shape"]);
     assert_eq!(setup.window.region(), shape_of(&|options| {
         options.covered = true;
@@ -790,6 +801,7 @@ fn the_toggle_leaves_with_the_riot_sign_in_form_comes_back_with_it_and_with_the_
     setup.overlay.set_hidden(true);
     setup.overlay.set_operation(&json!({ "status": "running" }));
     setup.sample(Some(gone));
+    setup.paint();
     assert!(setup.window.visible());
     assert_eq!(setup.window.region(), shape_of(&|options| {
         options.hidden = true;
@@ -805,7 +817,7 @@ fn the_toggle_leaves_with_the_riot_sign_in_form_comes_back_with_it_and_with_the_
 }
 
 #[test]
-fn the_cover_fills_the_login_column_except_where_the_observer_reads_the_riot_panel() {
+fn the_cover_fills_the_whole_login_column_with_no_hole_where_the_observer_reads_the_riot_panel() {
     for (width, height) in SIZES {
         let size = Size { width, height };
         let left = cards_left(width);
@@ -817,19 +829,19 @@ fn the_cover_fills_the_login_column_except_where_the_observer_reads_the_riot_pan
                 options.covered = true;
             });
             assert_eq!(parts[0], toggle_rect(size));
-            for dy in -4..=4 {
-                for dx in -4..=4 {
-                    assert!(!inside(&parts, panel.0 + dx, panel.1 + dy), "hole {width} {dx},{dy}");
+            for dy in -6..=6 {
+                for dx in -6..=6 {
+                    assert!(inside(&parts, panel.0 + dx, panel.1 + dy), "panel {width} {dx},{dy}");
                 }
             }
-            for (x, y) in [(panel.0 - 6, panel.1), (panel.0 + 6, panel.1), (panel.0, panel.1 - 6), (panel.0, panel.1 + 6), (0, 0), (left - 1, 0), (0, height - 1), (left - 1, height - 1), (left / 2, (height as f64 * 0.34).round() as i32)] {
+            for (x, y) in [(0, 0), (left - 1, 0), (0, height - 1), (left - 1, height - 1), (left / 2, (height as f64 * 0.34).round() as i32)] {
                 assert!(inside(&parts, x, y), "{width} {x},{y}");
             }
             let column: Vec<Rect> = parts[1..].iter().copied().filter(|part| part.x < left).collect();
             for part in &column {
                 assert!(part.x >= 0 && part.y >= 0 && part.width > 0 && part.height > 0 && part.x + part.width <= left && part.y + part.height <= height);
             }
-            assert_eq!(area(&column), left as i64 * height as i64 - 121);
+            assert_eq!(area(&column), left as i64 * height as i64);
             let cards: Vec<Rect> = parts.iter().copied().filter(|part| part.x >= left).collect();
             let expected: Vec<Rect> = if hidden { Vec::new() } else { plain(size).into_iter().filter(|part| part.x >= left).collect() };
             assert_eq!(cards, expected);
@@ -859,7 +871,7 @@ fn the_cover_fills_the_login_column_except_where_the_observer_reads_the_riot_pan
     }
     assert!(inside(&parts, 4, 0) && !inside(&parts, 3, 0) && inside(&parts, 0, 4) && inside(&parts, 4, 863) && !inside(&parts, 3, 863) && inside(&parts, 0, 859));
     let column: Vec<Rect> = parts[1..].iter().copied().filter(|part| part.x < left).collect();
-    assert_eq!(area(&column), left as i64 * 864 - 121 - 2 * (4 + 3 + 2 + 1));
+    assert_eq!(area(&column), left as i64 * 864 - 2 * (4 + 3 + 2 + 1));
     assert!(shape(Size { width: 3, height: 2 }, |options| {
         options.corner = 500.0;
         options.covered = true;
@@ -961,26 +973,23 @@ fn steps_sent(setup: &Setup) -> Vec<String> {
 }
 
 #[test]
-fn during_a_sign_in_the_eclipse_stays_over_the_signed_in_riot_with_the_column_sealed_until_the_game_opens() {
+fn during_a_sign_in_the_eclipse_stays_over_the_signed_in_riot_with_the_same_column_until_the_game_opens() {
     let setup = Setup::started();
     let first = target("1", 0, 0, 1536, 864);
     setup.sample(Some(first.clone()));
     setup.checks();
     let size = setup.window.size();
     setup.overlay.set_operation(&running("sign_in", false));
-    assert_eq!(setup.window.region(), shape(size, |options| options.covered = true));
+    setup.paint();
+    let covered = shape(size, |options| options.covered = true);
+    assert_eq!(setup.window.region(), covered);
+    let regions = setup.window.regions();
     setup.overlay.set_operation(&running("verify", true));
     assert!(setup.window.visible());
-    let sealed = shape(size, |options| {
-        options.covered = true;
-        options.sealed = true;
-    });
-    assert_eq!(setup.window.region(), sealed);
+    assert_eq!(setup.window.region(), covered);
+    assert_eq!(setup.window.regions(), regions);
     let panel = ((1536.0 * PANEL_POINT.0).round() as i32, (864.0 * PANEL_POINT.1).round() as i32);
-    assert!(inside(&sealed, panel.0, panel.1));
-    assert_eq!(sealed[0], toggle_rect(size));
-    let column: Vec<Rect> = sealed[1..].iter().copied().filter(|part| part.x < cards_left(1536)).collect();
-    assert_eq!(area(&column), cards_left(1536) as i64 * 864);
+    assert!(inside(&covered, panel.0, panel.1));
     setup.riot.answer(Ok(Some(AuthState::of(AuthKind::Authenticated))));
     setup.tick();
     setup.checks();
@@ -1002,15 +1011,23 @@ fn during_a_sign_in_the_eclipse_stays_over_the_signed_in_riot_with_the_column_se
 }
 
 #[test]
-fn before_the_account_signs_in_a_riot_notice_or_a_minimized_riot_still_takes_the_eclipse_away() {
+fn during_a_sign_in_a_dark_riot_window_keeps_the_eclipse_but_a_minimized_riot_or_a_request_for_the_user_takes_it_away() {
     let setup = Setup::started();
     let first = target("1", 0, 0, 1536, 864);
     setup.sample(Some(first.clone()));
     setup.checks();
     setup.overlay.set_operation(&running("prepare", false));
+    setup.paint();
     assert!(setup.window.visible());
+    let covered = setup.window.region();
+    setup.window.clear();
+    setup.sample(None);
+    setup.sample(Some(Target { dimmed: true, ..target("2", 0, 0, 1536, 864) }));
+    assert!(setup.window.visible());
+    assert_eq!(setup.window.region(), covered);
+    assert!(!setup.window.events().iter().any(|event| event == "hide" || event == "shape"));
     setup.sample(Some(Target { dimmed: true, ..first.clone() }));
-    assert!(!setup.window.visible());
+    assert!(setup.window.visible());
     setup.sample(Some(first.clone()));
     assert!(setup.window.visible());
     setup.sample(Some(Target { minimized: true, ..first.clone() }));
@@ -1019,6 +1036,9 @@ fn before_the_account_signs_in_a_riot_notice_or_a_minimized_riot_still_takes_the
     assert!(setup.window.visible());
     setup.overlay.set_operation(&json!({ "status": "running", "step": "sign_in", "needsAttention": true }));
     assert!(setup.window.events().contains(&"cover false".to_string()));
+    setup.sample(Some(Target { dimmed: true, ..first.clone() }));
+    assert!(!setup.window.visible());
+    setup.sample(Some(first.clone()));
     setup.riot.answer(Ok(Some(AuthState::of(AuthKind::Multifactor))));
     setup.tick();
     setup.checks();
@@ -1029,11 +1049,40 @@ fn before_the_account_signs_in_a_riot_notice_or_a_minimized_riot_still_takes_the
 }
 
 #[test]
+fn the_cover_paints_behind_the_region_first_and_enters_it_only_after_a_short_wait_that_a_quick_end_cancels() {
+    let setup = Setup::started();
+    setup.sample(Some(target("1", 0, 0, 1536, 864)));
+    setup.checks();
+    let size = setup.window.size();
+    setup.window.clear();
+    setup.overlay.set_operation(&running("prepare", false));
+    assert_eq!(setup.window.events(), ["steps prepare lol", "cover true"]);
+    assert_eq!(setup.window.region(), plain(size));
+    assert!(setup.timers.pending_with(COVER_PAINT_MS));
+    setup.overlay.set_operation(&json!({ "status": "running", "step": "prepare", "needsAttention": true }));
+    assert!(!setup.timers.pending_with(COVER_PAINT_MS));
+    assert_eq!(setup.window.events().into_iter().filter(|event| !event.starts_with("steps")).collect::<Vec<_>>(), ["cover true", "cover false"]);
+    assert_eq!(setup.window.region(), plain(size));
+    setup.window.clear();
+    setup.overlay.set_operation(&running("prepare", false));
+    setup.paint();
+    assert_eq!(setup.window.events(), ["steps prepare lol", "cover true", "toggle false", "shape"]);
+    assert_eq!(setup.window.region(), shape(size, |options| options.covered = true));
+    setup.overlay.set_operation(&running("prepare", false));
+    assert!(!setup.timers.pending_with(COVER_PAINT_MS));
+    setup.overlay.set_operation(&json!({ "status": "succeeded" }));
+    setup.overlay.set_operation(&running("prepare", false));
+    setup.overlay.stop();
+    assert!(!setup.timers.pending_with(COVER_PAINT_MS));
+}
+
+#[test]
 fn when_riot_closes_its_window_during_a_sign_in_the_eclipse_waits_where_it_was_and_follows_the_next_window() {
     let setup = Setup::started();
     setup.sample(Some(target("1", 0, 0, 1536, 864)));
     setup.checks();
     setup.overlay.set_operation(&running("prepare", false));
+    setup.paint();
     setup.window.clear();
     setup.sample(None);
     setup.riot.advance(REST_AFTER_MS * 3.0);
@@ -1041,6 +1090,10 @@ fn when_riot_closes_its_window_during_a_sign_in_the_eclipse_waits_where_it_was_a
     assert!(setup.window.visible());
     assert!(!setup.window.events().iter().any(|event| event == "hide" || event.starts_with("rest")));
     assert_eq!(setup.window.size(), Size { width: 1536, height: 864 });
+    assert_eq!(setup.window.region(), shape(Size { width: 1536, height: 864 }, |options| options.covered = true));
+    setup.sample(Some(target("3", 0, 0, 1536, 864)));
+    assert_eq!(setup.window.region(), shape(Size { width: 1536, height: 864 }, |options| options.covered = true));
+    setup.sample(None);
     setup.sample(Some(target("2", 40, 30, 1280, 720)));
     assert!(setup.window.visible());
     assert_eq!(setup.window.size(), Size { width: 1280, height: 720 });

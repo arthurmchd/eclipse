@@ -8,6 +8,8 @@ mod observer_thread;
 mod riot_window_observer;
 #[path = "platform/windows/safe_storage.rs"]
 mod safe_storage;
+#[path = "platform/windows/shell_launch.rs"]
+mod shell_launch;
 #[path = "platform/windows/start_with_windows.rs"]
 mod start_with_windows;
 #[path = "platform/windows/toasts.rs"]

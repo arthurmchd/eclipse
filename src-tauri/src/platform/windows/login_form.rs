@@ -63,6 +63,26 @@ impl InputMethod {
 pub struct FillReport {
     pub input: InputMethod,
     pub remember: Remember,
+    pub miss: Option<AutomationMiss>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutomationMiss {
+    NoProcess,
+    NoFields,
+    NotSettled,
+    Failed,
+}
+
+impl AutomationMiss {
+    pub fn code(self) -> &'static str {
+        match self {
+            AutomationMiss::NoProcess => "process",
+            AutomationMiss::NoFields => "fields",
+            AutomationMiss::NotSettled => "settle",
+            AutomationMiss::Failed => "error",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -348,7 +368,7 @@ mod automation {
     use windows::Win32::System::Variant::VARIANT;
     use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationValuePattern, TreeScope_Descendants, UIA_ControlTypePropertyId, UIA_EditControlTypeId, UIA_ValuePatternId};
 
-    use super::{select_fields, Field, FIELDS_WAIT_MS, SETTLE_MS};
+    use super::{select_fields, AutomationMiss, Field, FIELDS_WAIT_MS, SETTLE_MS};
 
     fn read_fields(automation: &IUIAutomation, window: *mut core::ffi::c_void, pids: &[u32]) -> windows::core::Result<Option<(IUIAutomationElement, IUIAutomationElement)>> {
         unsafe {
@@ -388,10 +408,17 @@ mod automation {
         automation.ok().is_some_and(|automation| wait_fields(&automation, window, pids).is_some())
     }
 
-    pub fn fill(window: *mut core::ffi::c_void, pids: &[u32], username: &str, password: &str) -> bool {
-        let attempt = || -> windows::core::Result<bool> {
+    pub fn prime(window: *mut core::ffi::c_void, pids: &[u32]) {
+        let automation: windows::core::Result<IUIAutomation> = unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) };
+        if let Ok(automation) = automation {
+            let _ = read_fields(&automation, window, pids);
+        }
+    }
+
+    pub fn fill(window: *mut core::ffi::c_void, pids: &[u32], username: &str, password: &str) -> Result<(), AutomationMiss> {
+        let attempt = || -> windows::core::Result<Result<(), AutomationMiss>> {
             let automation: IUIAutomation = unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)? };
-            let Some((user, pass)) = wait_fields(&automation, window, pids) else { return Ok(false) };
+            let Some((user, pass)) = wait_fields(&automation, window, pids) else { return Ok(Err(AutomationMiss::NoFields)) };
             unsafe {
                 pass.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)?.SetValue(&BSTR::from(password))?;
                 let user = user.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)?;
@@ -399,14 +426,14 @@ mod automation {
                 let settle = Instant::now();
                 while user.CurrentValue()? != username {
                     if settle.elapsed() >= Duration::from_millis(SETTLE_MS) {
-                        return Ok(false);
+                        return Ok(Err(AutomationMiss::NotSettled));
                     }
                     thread::sleep(Duration::from_millis(50));
                 }
             }
-            Ok(true)
+            Ok(Ok(()))
         };
-        attempt().unwrap_or(false)
+        attempt().unwrap_or(Err(AutomationMiss::Failed))
     }
 }
 
@@ -418,12 +445,15 @@ fn cancelled(cancel: Option<&Cancel>) -> Result<(), FillFailure> {
     }
 }
 
-fn wait_for_form(cancel: Option<&Cancel>) -> Result<HWND, FillFailure> {
+fn wait_for_form(cancel: Option<&Cancel>, prime: &dyn Fn(HWND)) -> Result<HWND, FillFailure> {
     let deadline = Instant::now() + Duration::from_millis(FORM_WAIT_MS);
     let (mut window, mut last, mut ready) = (null_window(), null_window(), 0u32);
     while Instant::now() < deadline {
         cancelled(cancel)?;
         window = find_form_window();
+        if !window.is_null() {
+            prime(window);
+        }
         if !window.is_null() && window == last && capture(window).is_some_and(|shot| shot.ready()) {
             ready += 1;
         } else {
@@ -446,16 +476,18 @@ fn fill_on_this_thread(username: &str, password: &str, remember: bool, cancel: O
     unsafe {
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
-    let window = wait_for_form(cancel)?;
+    let window = wait_for_form(cancel, &|window| automation::prime(window, &process_ids(&RIOT_INTERFACE)))?;
     cancelled(cancel)?;
     let pids = process_ids(&RIOT_INTERFACE);
-    let input = if !pids.is_empty() && automation::fill(window, &pids, username, password) {
+    let filled = if pids.is_empty() { Err(AutomationMiss::NoProcess) } else { automation::fill(window, &pids, username, password) };
+    let input = if filled.is_ok() {
         InputMethod::Automation
     } else {
         cancelled(cancel)?;
         type_by_keys(window, username, password)?;
         InputMethod::Keys
     };
+    let miss = filled.err();
     let wanted = if remember { Remember::On } else { Remember::Off };
     let mut state = read_remember(window);
     if state != Remember::Unknown && state != wanted {
@@ -463,7 +495,7 @@ fn fill_on_this_thread(username: &str, password: &str, remember: bool, cancel: O
         state = read_remember(window);
     }
     click(window, SUBMIT)?;
-    Ok(FillReport { input, remember: state })
+    Ok(FillReport { input, remember: state, miss })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -11,6 +11,7 @@ const OVERLAY_TOGGLE_FILE = path.join(SOURCE_DIR, 'integration', 'overlay', 'tog
 const OVERLAY_TOGGLE_PRELOAD_FILE = path.join(SOURCE_DIR, 'integration', 'overlay', 'toggle-preload.js');
 const OVERLAY_COVER_FILE = path.join(SOURCE_DIR, 'integration', 'overlay', 'cover.html');
 const OVERLAY_COVER_SCRIPT_FILE = path.join(SOURCE_DIR, 'integration', 'overlay', 'cover.js');
+const OVERLAY_COVER_STYLE_FILE = path.join(SOURCE_DIR, 'integration', 'overlay', 'cover.css');
 
 module.exports = {
   PROJECT_ROOT,
@@ -24,4 +25,5 @@ module.exports = {
   OVERLAY_TOGGLE_PRELOAD_FILE,
   OVERLAY_COVER_FILE,
   OVERLAY_COVER_SCRIPT_FILE,
+  OVERLAY_COVER_STYLE_FILE,
 };

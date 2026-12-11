@@ -34,6 +34,7 @@ Valida cada chamada do comando `manager`: só a webview `cards`, no endereço ex
 
 ## Invariantes e decisões
 
+- **Limpeza no `pagehide` (2.39.2).** 2026-12-11, achado no console no teste na Riot real: a ponte registrava `onUnload` no evento `unload`, que a WebView2 recusa ("Permissions policy violation: unload is not allowed"); o `dispose` do [[manager-preload]] nunca rodava. Agora usa `pagehide`, uma vez. O aviso "IPC custom protocol failed" do Tauri continua: é o `connect-src 'none'` dos cartões, mantido de propósito ([[cards]]).
 - **Fundo fixo.** A webview dos cartões tem fundo `#f2f2f2` enquanto a página carrega.
 - **Só a sobreposição.** Desde 2026-11-07 ([[ADR-028 Modo antigo removido]]), o único pai é a janela do [[riotOverlay]]. O comando `closeManager` saiu. A lista de métodos ficou com os onze que os [[cards]] usam: `init`, `events`, `operation`, `saveAccount`, `deleteAccount`, `refresh`, `runningGames`, `signIn`, `cancelSignIn`, `saveSettings` e `openExternal`.
 - **Uma janela só.** Os cartões são uma webview filha da janela da sobreposição, nunca uma janela própria.

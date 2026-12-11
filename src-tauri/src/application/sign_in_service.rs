@@ -9,6 +9,7 @@ use crate::riot::sign_in_flow::{Account, Closed, SignInOutcome, SignInRequest, S
 use crate::riot::{Cancel, RiotError, RiotResult, CANCELLED};
 
 pub const ALREADY_RUNNING: &str = "A sign-in is already in progress";
+pub const CANCELLING: &str = "Cancelling…";
 pub const CREDENTIALS_CHANGED: &str = "Account credentials changed. Start sign-in again";
 pub const KEEP_LEAVING_FAILED: &str = "Could not keep the session of the account that was signed in. Try Play again";
 const FAILED: &str = "Sign-in failed";
@@ -140,8 +141,18 @@ impl SignInService {
     }
 
     pub fn cancel(&self) -> Value {
-        if let Some(cancel) = self.inner.state.lock().unwrap().cancel.as_ref() {
+        let mut state = self.inner.state.lock().unwrap();
+        if let Some(cancel) = state.cancel.as_ref() {
             cancel.cancel();
+        }
+        let snapshot = state.operation.as_mut().filter(|operation| operation.status == "running").map(|operation| {
+            operation.text = CANCELLING.into();
+            operation.needs_attention = false;
+            operation.clone()
+        });
+        drop(state);
+        if let Some(operation) = snapshot {
+            (self.inner.observers.operation_updated)(&self.inner.shown(&operation));
         }
         json!({ "ok": true })
     }
@@ -260,6 +271,11 @@ impl Inner {
     fn report(&self, attempt: &Attempt, text: &str, details: StatusDetails) {
         let public = attempt.safe_text(text);
         let mut state = self.state.lock().unwrap();
+        if state.cancel.as_ref().is_some_and(Cancel::is_cancelled) {
+            drop(state);
+            (self.observers.log)(&public);
+            return;
+        }
         let Some(operation) = state.operation.as_mut().filter(|operation| operation.id == attempt.operation_id && operation.status == "running") else {
             return;
         };

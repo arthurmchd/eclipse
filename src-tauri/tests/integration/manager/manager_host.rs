@@ -99,3 +99,10 @@ fn the_bridge_reuses_the_manager_preload_over_the_single_manager_command() {
     assert!(script.starts_with("(() => {\nconst module = undefined;\n"));
     assert!(!script.contains("electron") && !script.contains("require("));
 }
+
+#[test]
+fn the_bridge_cleans_up_on_pagehide_because_webview2_refuses_unload_listeners() {
+    let script = bridge_script();
+    assert!(script.contains("  onUnload: (callback) => window.addEventListener('pagehide', callback, { once: true }),\n"));
+    assert!(!script.contains("'unload'"));
+}

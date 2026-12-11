@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex, Weak};
 
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 
 use super::timers::{Task, Timers};
 
@@ -26,6 +26,18 @@ pub enum InstallOutcome {
     Failed,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UpdateStatus {
+    pub version: Option<String>,
+    pub installing: bool,
+}
+
+impl UpdateStatus {
+    pub fn to_json(&self) -> Value {
+        json!({ "version": self.version, "installing": self.installing })
+    }
+}
+
 pub fn valid_version(text: &str) -> bool {
     let parts: Vec<&str> = text.split('.').collect();
     parts.len() == 3 && parts.iter().all(|part| (1..=4).contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_digit()))
@@ -39,6 +51,7 @@ pub struct UpdateHooks {
     pub enabled: Box<dyn Fn() -> bool + Send + Sync>,
     pub busy: Box<dyn Fn() -> bool + Send + Sync>,
     pub on_available: Box<dyn Fn(&str) + Send + Sync>,
+    pub on_status: Box<dyn Fn(&UpdateStatus) + Send + Sync>,
     pub log: Box<dyn Fn(&str) + Send + Sync>,
     pub spawn: Box<dyn Fn(Task) + Send + Sync>,
 }
@@ -89,6 +102,21 @@ impl Updates {
         self.inner.state.lock().unwrap().available.clone()
     }
 
+    pub fn status(&self) -> UpdateStatus {
+        status(&self.inner.state.lock().unwrap())
+    }
+
+    pub fn blocked(&self) -> Option<InstallOutcome> {
+        let state = self.inner.state.lock().unwrap();
+        if state.stopped || state.available.is_none() {
+            Some(InstallOutcome::NoUpdate)
+        } else if state.installing || (self.inner.hooks.busy)() {
+            Some(InstallOutcome::Busy)
+        } else {
+            None
+        }
+    }
+
     pub fn check_now(&self) {
         check(&self.inner);
     }
@@ -105,8 +133,10 @@ impl Updates {
             }
             state.installing = true;
         }
+        notify(inner);
         let result = inner.source.install();
         inner.state.lock().unwrap().installing = false;
+        notify(inner);
         match result {
             Ok(()) => InstallOutcome::Started,
             Err(UpdateFailure) => {
@@ -115,6 +145,15 @@ impl Updates {
             }
         }
     }
+}
+
+fn status(state: &State) -> UpdateStatus {
+    UpdateStatus { version: state.available.clone(), installing: state.installing }
+}
+
+fn notify(inner: &Arc<Inner>) {
+    let status = status(&inner.state.lock().unwrap());
+    (inner.hooks.on_status)(&status);
 }
 
 fn schedule(inner: &Arc<Inner>, delay_ms: u64) {
@@ -147,10 +186,11 @@ fn check(inner: &Arc<Inner>) {
         state.checking = true;
     }
     let result = inner.source.check();
-    let announce = {
+    let (changed, announce) = {
         let mut state = inner.state.lock().unwrap();
         state.checking = false;
-        match result {
+        let before = state.available.clone();
+        let announce = match result {
             Ok(Some(version)) if valid_version(&version) => {
                 state.available = Some(version.clone());
                 (state.announced.as_deref() != Some(version.as_str())).then(|| {
@@ -165,10 +205,14 @@ fn check(inner: &Arc<Inner>) {
             Err(UpdateFailure) => {
                 drop(state);
                 (inner.hooks.log)(CHECK_FAILED);
-                None
+                return;
             }
-        }
+        };
+        (state.available != before, announce)
     };
+    if changed {
+        notify(inner);
+    }
     if let Some(version) = announce {
         (inner.hooks.log)(&format!("update available: {version}"));
         (inner.hooks.on_available)(&version);

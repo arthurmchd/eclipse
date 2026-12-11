@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use eclipse::application::updates::{checks_enabled, valid_version, InstallOutcome, UpdateFailure, UpdateHooks, UpdateSource, Updates, CHECK_EVERY_MS, CHECK_FAILED, FIRST_CHECK_MS, INSTALL_FAILED, UPDATE_CHECKS};
+use eclipse::application::updates::{checks_enabled, valid_version, InstallOutcome, UpdateFailure, UpdateHooks, UpdateSource, UpdateStatus, Updates, CHECK_EVERY_MS, CHECK_FAILED, FIRST_CHECK_MS, INSTALL_FAILED, UPDATE_CHECKS};
 use serde_json::{json, Map, Value};
 
 use super::ManualTimers;
@@ -38,6 +38,7 @@ struct Setup {
     enabled: Arc<AtomicBool>,
     busy: Arc<AtomicBool>,
     announced: Arc<Mutex<Vec<String>>>,
+    statuses: Arc<Mutex<Vec<UpdateStatus>>>,
     logs: Arc<Mutex<Vec<String>>>,
 }
 
@@ -47,6 +48,7 @@ fn setup(answers: Vec<Result<Option<String>, UpdateFailure>>) -> Setup {
     let (enabled, busy) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicBool::new(false)));
     let announced: Arc<Mutex<Vec<String>>> = Arc::default();
     let logs: Arc<Mutex<Vec<String>>> = Arc::default();
+    let statuses: Arc<Mutex<Vec<UpdateStatus>>> = Arc::default();
     let hooks = UpdateHooks {
         enabled: Box::new({
             let enabled = enabled.clone();
@@ -60,6 +62,10 @@ fn setup(answers: Vec<Result<Option<String>, UpdateFailure>>) -> Setup {
             let announced = announced.clone();
             move |version| announced.lock().unwrap().push(version.to_string())
         }),
+        on_status: Box::new({
+            let statuses = statuses.clone();
+            move |status| statuses.lock().unwrap().push(status.clone())
+        }),
         log: Box::new({
             let logs = logs.clone();
             move |line| logs.lock().unwrap().push(line.to_string())
@@ -67,7 +73,7 @@ fn setup(answers: Vec<Result<Option<String>, UpdateFailure>>) -> Setup {
         spawn: Box::new(|task| task()),
     };
     let updates = Updates::new(source.clone(), timers.clone(), hooks);
-    Setup { updates, source, timers, enabled, busy, announced, logs }
+    Setup { updates, source, timers, enabled, busy, announced, statuses, logs }
 }
 
 fn some(version: &str) -> Result<Option<String>, UpdateFailure> {
@@ -168,4 +174,51 @@ fn checks_are_on_unless_the_setting_is_exactly_false() {
     assert!(checks_enabled(&settings(json!(true))));
     assert!(checks_enabled(&settings(json!("false"))));
     assert!(!checks_enabled(&settings(json!(false))));
+}
+
+fn found(version: Option<&str>, installing: bool) -> UpdateStatus {
+    UpdateStatus { version: version.map(str::to_string), installing }
+}
+
+#[test]
+fn the_status_changes_only_when_the_version_found_or_the_installation_changes() {
+    let setup = setup(vec![some("2.20.0"), some("2.20.0"), Err(UpdateFailure), Ok(None)]);
+    assert_eq!(setup.updates.status(), UpdateStatus::default());
+    setup.updates.check_now();
+    setup.updates.check_now();
+    setup.updates.check_now();
+    assert_eq!(*setup.statuses.lock().unwrap(), [found(Some("2.20.0"), false)]);
+    assert_eq!(setup.updates.status(), found(Some("2.20.0"), false));
+    setup.updates.check_now();
+    assert_eq!(setup.statuses.lock().unwrap().last(), Some(&found(None, false)));
+}
+
+#[test]
+fn the_status_shows_the_installation_and_goes_back_when_it_fails() {
+    let setup = setup(vec![some("2.20.0")]);
+    setup.updates.check_now();
+    setup.statuses.lock().unwrap().clear();
+    setup.source.install_fails.store(true, Ordering::SeqCst);
+    assert_eq!(setup.updates.install(), InstallOutcome::Failed);
+    assert_eq!(*setup.statuses.lock().unwrap(), [found(Some("2.20.0"), true), found(Some("2.20.0"), false)]);
+}
+
+#[test]
+fn the_status_for_the_cards_carries_only_the_version_and_the_installing_flag() {
+    assert_eq!(found(Some("2.20.0"), true).to_json(), json!({ "version": "2.20.0", "installing": true }));
+    assert_eq!(UpdateStatus::default().to_json(), json!({ "version": null, "installing": false }));
+}
+
+#[test]
+fn blocked_tells_without_installing_whether_a_click_would_be_refused() {
+    let setup = setup(vec![some("2.20.0")]);
+    assert_eq!(setup.updates.blocked(), Some(InstallOutcome::NoUpdate));
+    setup.updates.check_now();
+    assert_eq!(setup.updates.blocked(), None);
+    setup.busy.store(true, Ordering::SeqCst);
+    assert_eq!(setup.updates.blocked(), Some(InstallOutcome::Busy));
+    setup.busy.store(false, Ordering::SeqCst);
+    setup.updates.stop();
+    assert_eq!(setup.updates.blocked(), Some(InstallOutcome::NoUpdate));
+    assert_eq!(*setup.source.installs.lock().unwrap(), 0);
 }
