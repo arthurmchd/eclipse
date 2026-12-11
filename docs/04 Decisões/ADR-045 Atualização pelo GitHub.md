@@ -39,6 +39,7 @@ O Eclipse usa o `tauri-plugin-updater` com os releases do GitHub do projeto (`ar
 - **Mais um serviço externo.** O GitHub vê o IP de quem usa o Eclipse a cada 12 horas, e só com a opção ligada ([[Segurança e privacidade]]).
 - A resposta do GitHub é tratada como não confiável: o plugin confere a assinatura antes de rodar qualquer coisa, e o Eclipse só mostra a versão se tiver o formato esperado.
 - O Setup ainda não tem assinatura de código da Microsoft, então o SmartScreen continua avisando no primeiro download. A atualização pelo plugin não passa pelo navegador e não mostra esse aviso.
+- **Revisão (2026-11-26, 2.33.0).** O clique também pode vir da faixa "Atualizar agora" dos cartões, não só da bandeja ([[ADR-054 Aviso de atualização nos cartões]]). As outras regras desta decisão continuam.
 
 ## Relacionado
 

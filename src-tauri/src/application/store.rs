@@ -51,7 +51,6 @@ pub struct SettingsInput {
     pub riot_client_path: Option<String>,
     pub language: Option<String>,
     pub card_layout: Option<String>,
-    pub page_theme: Option<String>,
     pub card_sort: Option<String>,
     pub ui_sounds: Option<bool>,
     pub riot_api_key: Option<String>,
@@ -338,6 +337,10 @@ impl Store {
         self.data.accounts.iter().find(|account| account.get("id").and_then(Value::as_str) == Some(id))
     }
 
+    pub fn duplicate_of(&self, game_name: &str, tag_line: &str, username: &str, except: Option<&str>) -> Option<String> {
+        self.data.accounts.iter().filter(|account| except != Some(account_id(account).as_str())).find(|account| same_account(account, game_name, tag_line, username)).map(account_id)
+    }
+
     fn account_index(&self, id: &str) -> Option<usize> {
         self.data.accounts.iter().position(|account| account.get("id").and_then(Value::as_str) == Some(id))
     }
@@ -554,8 +557,6 @@ impl Store {
         public.insert("language".into(), Value::String(language.into()));
         let layout = if settings.get("cardLayout").and_then(Value::as_str) == Some("list") { "list" } else { "plates" };
         public.insert("cardLayout".into(), Value::String(layout.into()));
-        let theme = if settings.get("pageTheme").and_then(Value::as_str) == Some("dark") { "dark" } else { "light" };
-        public.insert("pageTheme".into(), Value::String(theme.into()));
         let sort = settings.get("cardSort").and_then(Value::as_str).filter(|sort| ["rank", "name", "recent"].contains(sort)).unwrap_or("manual");
         public.insert("cardSort".into(), Value::String(sort.into()));
         public.insert("uiSounds".into(), Value::Bool(settings.get("uiSounds") != Some(&Value::Bool(false))));
@@ -580,9 +581,6 @@ impl Store {
         }
         if let Some(layout) = input.card_layout {
             self.data.settings.insert("cardLayout".into(), Value::String(layout));
-        }
-        if let Some(theme) = input.page_theme {
-            self.data.settings.insert("pageTheme".into(), Value::String(theme));
         }
         if let Some(sort) = input.card_sort {
             self.data.settings.insert("cardSort".into(), Value::String(sort));
@@ -684,6 +682,12 @@ impl ServiceStore for std::sync::Mutex<Store> {
         let store = self.lock().ok()?;
         store.get_account(id).map(|account| store.public_account(account))
     }
+}
+
+pub fn same_account(account: &Map<String, Value>, game_name: &str, tag_line: &str, username: &str) -> bool {
+    let login = username.trim().to_lowercase();
+    let riot_id = crate::riot::RiotId::new(&clean_name(game_name), clean_name(tag_line).trim_start_matches('#'));
+    (!login.is_empty() && text_of(account.get("username")).trim().to_lowercase() == login) || crate::riot::same_riot_id(Some(&account_riot_id(account)), Some(&riot_id))
 }
 
 pub fn account_riot_id(account: &Map<String, Value>) -> crate::riot::RiotId {

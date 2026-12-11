@@ -6,7 +6,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use tauri::http::{header, Response, StatusCode};
 use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
@@ -166,6 +166,15 @@ fn in_background(app: &AppHandle, task: impl FnOnce(Arc<Eclipse>) + Send + 'stat
     if let Some(eclipse) = app.try_state::<Arc<Eclipse>>() {
         let eclipse = eclipse.inner().clone();
         std::thread::spawn(move || task(eclipse));
+    }
+}
+
+fn install_update(eclipse: Arc<Eclipse>) {
+    let text = main_text(Some(eclipse.language()));
+    match eclipse.updates.install() {
+        InstallOutcome::Busy => alert(APP_NAME, text.update_busy),
+        InstallOutcome::Failed => alert(APP_NAME, text.update_failed),
+        InstallOutcome::Started | InstallOutcome::NoUpdate => {}
     }
 }
 
@@ -349,6 +358,10 @@ fn start(app: &AppHandle) -> Result<(), String> {
                     refresh_menu(&app, language);
                 }
             }),
+            on_status: Box::new({
+                let publish = publish.clone();
+                move |status| publish("update-status", &status.to_json())
+            }),
             log: Box::new({
                 let store = store.clone();
                 move |line| store.lock().unwrap().log(line)
@@ -391,6 +404,21 @@ fn start(app: &AppHandle) -> Result<(), String> {
             }
         }),
         version: app.package_info().version.to_string(),
+        update_status: Box::new({
+            let updates = updates.clone();
+            move || updates.status().to_json()
+        }),
+        install_update: Box::new({
+            let (updates, app) = (updates.clone(), app.clone());
+            move || match updates.blocked() {
+                Some(InstallOutcome::Busy) => json!({ "ok": false, "reason": "busy" }),
+                Some(_) => json!({ "ok": false, "reason": "none" }),
+                None => {
+                    in_background(&app, install_update);
+                    json!({ "ok": true })
+                }
+            }
+        }),
     };
     let service = Arc::new(ManagerService::new(store.clone(), Arc::new(ports), events.clone()));
     let host = Arc::new(ManagerHost::new(
@@ -503,14 +531,7 @@ fn start(app: &AppHandle) -> Result<(), String> {
                     refresh_menu(&app, eclipse.language());
                 });
             }
-            "update" => in_background(app, |eclipse| {
-                let text = main_text(Some(eclipse.language()));
-                match eclipse.updates.install() {
-                    InstallOutcome::Busy => alert(APP_NAME, text.update_busy),
-                    InstallOutcome::Failed => alert(APP_NAME, text.update_failed),
-                    InstallOutcome::Started | InstallOutcome::NoUpdate => {}
-                }
-            }),
+            "update" => in_background(app, install_update),
             "update-checks" => {
                 let app = app.clone();
                 in_background(&app.clone(), move |eclipse| {

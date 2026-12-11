@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eclipse::application::language::localize;
-use eclipse::application::sign_in_service::{SignInObservers, SignInRunner, SignInService, KEEP_LEAVING_FAILED};
+use eclipse::application::sign_in_service::{SignInObservers, SignInRunner, SignInService, CANCELLING, KEEP_LEAVING_FAILED};
 use eclipse::application::timers::{ThreadTimers, Timers};
 use eclipse::riot::sign_in_flow::{Closed, SignInOutcome, SignInRequest, StatusDetails, Step};
 use eclipse::riot::{RiotError, RiotId, RiotResult};
@@ -650,4 +650,25 @@ fn the_operation_carries_the_step_of_each_status_ends_on_done_and_a_failure_keep
     let failed = f.play("lol");
     assert_eq!(failed["status"], "failed");
     assert_eq!(failed["step"], "verify");
+}
+
+#[test]
+fn a_cancel_says_cancelling_at_once_and_later_progress_only_reaches_the_log() {
+    let f = fixture();
+    f.behave(|runner, request| {
+        (request.status)("Starting League of Legends in the background…", StatusDetails { needs_attention: true, ..StatusDetails::default() });
+        runner.service().cancel();
+        let state = runner.service().get_state();
+        assert_eq!((state["status"].as_str(), state["text"].as_str(), state["needsAttention"].as_bool()), (Some("running"), Some(CANCELLING), Some(false)));
+        (request.status)("Waiting for the League of Legends update to finish…", StatusDetails::default());
+        assert_eq!(runner.service().get_state()["text"], CANCELLING);
+        request.cancel.unwrap().check()?;
+        Ok(runner.result())
+    });
+    let operation = f.play("lol");
+    assert_eq!(operation["status"], "cancelled");
+    let texts: Vec<Value> = f.operations.lock().unwrap().iter().map(|operation| operation["text"].clone()).collect();
+    assert!(texts.contains(&json!(CANCELLING)), "{texts:?}");
+    assert!(f.logs().iter().any(|line| line == "Waiting for the League of Legends update to finish…"));
+    assert!(!texts.contains(&json!("Waiting for the League of Legends update to finish…")));
 }

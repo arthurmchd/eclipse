@@ -54,6 +54,8 @@ Dois cuidados limitam a cobertura:
 - O furo mostra o painel da Riot. Se a Riot mudar a cor do painel ou pôr algo nesse ponto, o furo pode aparecer como um quadradinho de outra cor durante o login.
 - A cobertura depende de `needsAttention` chegar a tempo. Nos 12 s de tolerância da checagem automática da Riot ([[signInFlow]]), um CAPTCHA visível na coluna ficaria coberto até o aviso; depois ele aparece.
 
+Revista na 2.39.3 pela [[ADR-057 Coluna fechada durante todo o login]]: a cobertura não deixa mais o furo do observador.
+
 ## Relacionado
 
 - [[overlayCover]]

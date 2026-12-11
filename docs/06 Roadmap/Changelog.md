@@ -7,11 +7,107 @@ tags: [changelog]
 
 Mudanças relevantes, da mais nova para a mais antiga.
 
+## 2026-12-11 · Eclipse 2.39.3: tela de etapas sem quadrado preto e com animações
+
+- Relato do usuário: na tela de etapas do login aparecia um quadrado preto, ou as animações saíam engasgadas ou não apareciam. O agente investigou pelo código e pelo `sign-in.log` e o usuário pediu as três correções.
+- Sem furo na coluna durante o login: quando a Riot reabria preta no meio do login, o furo de 11 × 11 px do observador mostrava um quadrado escuro, e o Eclipse sumia e voltava achando que era um aviso da Riot ([[ADR-057 Coluna fechada durante todo o login]], [[riotOverlay]]).
+- A cobertura aparece 120 ms antes de entrar na tela, para a lista já estar desenhada, e a meta de memória baixa da WebView2 ficou só para o descanso, sem quadro preto nas voltas rápidas ([[riotOverlay]], [[overlayCover]]).
+- A lista é atualizada no lugar, sem recriar a cada status; o pulso virou um anel que o compositor anima, a linha se preenche e a etapa concluída dá um pequeno salto ([[overlayCover]]).
+- Testes novos: dois no Rust (Riot preta sem tirar o Eclipse; a cobertura entrando na região só depois do prazo) e dois no JS; quatro testes antigos do Rust mudaram para a coluna sem furo e a entrada com prazo. Conferido num Edge sem janela com etapas fictícias. Não conferido na Riot real.
+
+## 2026-12-11 · Eclipse 2.39.2: correções do teste na Riot real
+
+- O agente testou na Riot real como usuário (cópia temporária dos dados, cartões comandados pela depuração do WebView2, autorização do usuário) e o usuário pediu para corrigir tudo.
+- Cancelar mostra "Cancelando…" na hora, no botão, no selo do cartão e na tela de login; antes nada mudava por até 15 s enquanto a Riot respondia ao pedido do jogo ([[signInService]], [[cards]]).
+- Cancelar depois de a conta entrar guarda a sessão, solta a conta sem sair e volta a Riot para a tela de login com os cartões; antes ela ficava conectada, sem jogo e sem cartões ([[signInFlow]]).
+- O preenchimento rápido da senha aquece a árvore de acessibilidade da Riot enquanto o formulário carrega, e o log passa a dizer por que caiu na digitação lenta quando isso acontece ([[loginForm]]).
+- A ponte dos cartões limpa no `pagehide`, porque a WebView2 recusa `unload` ([[managerHost]]).
+- Ficaram como estão: o aviso do IPC do Tauri no console (CSP fechada de propósito) e os cartões escondidos com um jogo aberto (a Riot mostra a conta em uso, [[ADR-020 Riot conectada é encerrada quando fica sem jogo]]).
+- Testes novos: dois no fluxo do login (um teste antigo do cancelamento passou a esperar a volta à tela de login), um no serviço de login, um na ponte, casos do motivo no log e um no JS.
+
+## 2026-12-11 · Eclipse 2.39.1: correções do teste como usuário
+
+- O agente testou a prévia agindo como usuário (Edge sem janela comandado por script, contas fictícias) e o usuário pediu para corrigir tudo o que apareceu ([[cards]]).
+- A mesma conta não entra duas vezes: o cadastro e o lote avisam qual conta já está no Eclipse, e o Rust recusa com 409. Conta já repetida continua editável sem mudar login nem Riot ID ([[managerService]], [[store]]).
+- Nenhum login começa enquanto o Eclipse baixa e instala uma atualização: o Jogar fica desligado e o Rust recusa ([[appPorts]], [[updates]]).
+- "Nome#" sem tag mostra o aviso certo; o intervalo de atualização não pode ficar vazio (virava 0 e desligava a atualização automática); "Selecione uma conta" quebra em duas linhas no rodapé estreito.
+- A grade de hexágonos do tabuleiro do TFT, bloqueada pela CSP desde a 2.27.0 por ser um SVG embutido, virou um arquivo e aparece.
+- Testes novos: três no Rust para a conta repetida, um para o login durante a atualização, e cinco no JS. Dois testes antigos do Rust salvavam a mesma conta várias vezes e passaram a editar a conta salva.
+
+## 2026-12-11 · Eclipse 2.39.0: botões do VALORANT e do TFT
+
+- Pedido do usuário: fazer com o VALORANT e o TFT o mesmo que foi feito com o botão do LoL. TFT: o PLAY do hub do TFT, com as imagens do cliente publicadas pela CommunityDragon. VALORANT: o botão vermelho do site oficial refeito em CSS, com moldura aberta, quadrado no canto e faixa inclinada ao passar o mouse; o botão de dentro do jogo não tem cópia pública ([[cards]], [[ADR-047 Fundo claro e estilo do jogo só nos cartões]]).
+- Correção: o botão do LoL ganhava o brilho vermelho do Jogar comum ao passar o mouse. Os três botões de jogo ficam sem ele.
+- Três testes novos no JS. Conferido numa página de teste num Edge sem janela.
+
+## 2026-12-11 · Eclipse 2.38.2: selo do login inteiro no VALORANT e no 2XKO
+
+- Bug achado pelo usuário: no VALORANT, o selo "Entrando…" do cartão em login saía cortado e o anel vermelho não aparecia, porque o recorte do canto cortado apagava o que passava da borda. O mesmo acontecia no 2XKO. Durante o login, o recorte desses cartões abre para fora e só tira o triângulo do canto, que ganha uma faixa vermelha ([[cards]]).
+- Teste novo no JS. Conferido numa página de teste num Edge sem janela.
+
+## 2026-12-11 · Eclipse 2.38.1: botão PLAY do League menor
+
+- Pedido do usuário: o botão PLAY da aba League estava grande demais. Voltou ao tamanho do cliente do LoL, 162 × 40 (antes 194 × 48), com texto de 12 px (11 px abaixo de 800 px de largura) ([[cards]]).
+- Conferido numa página de teste num Edge sem janela, com "JOGAR", "ENTRANDO…" e "SIGNING IN…".
+
+## 2026-12-11 · Eclipse 2.38.0: botão PLAY do cliente do LoL na aba League
+
+- Pedido do usuário: trocar o Jogar da aba League pelo botão PLAY do cliente do LoL. Não havia um pronto em CSS; as imagens do próprio cliente, publicadas pela CommunityDragon, foram para `src/renderer/assets/lol-play-*.png` e o botão é montado só em CSS, com o logo do League no círculo e os estados aceso, apertado e desligado do cliente. As outras abas continuam com o Jogar vermelho ([[cards]], [[ADR-047 Fundo claro e estilo do jogo só nos cartões]]).
+- Teste novo no JS. Conferido numa página de teste e na prévia num Edge sem janela.
+
+## 2026-11-29 · Eclipse 2.37.2: ícone da Riot do tamanho dos outros
+
+- Pedido do usuário: o ícone da Riot estava muito pequeno perto dos outros. Passou de 27 para 34 px no rodapé (de 24 para 30 px na barra estreita), com o círculo da altura do ícone do League ([[cards]]).
+- Teste novo no JS. Conferido na prévia num Edge sem janela.
+
+## 2026-11-29 · Eclipse 2.37.1: punho da Riot vazado
+
+- Pedido do usuário: no ícone da Riot, só o círculo vermelho deve existir, com o punho transparente. O `riot.png` perdeu o punho branco; no rodapé ele mostra a cor da barra, e fora de uso o punho continua visível. A foto das contas da aba Riot ganhou um disco branco atrás do punho e o vermelho do ícone ([[cards]]).
+- Teste novo no JS. Conferido numa página de teste num Edge sem janela.
+
+## 2026-11-29 · Eclipse 2.37.0: ícone novo do League e ícones fora de uso escuros
+
+- Pedido do usuário: trocar o ícone do LoL pela imagem do novo logotipo e deixar os ícones não selecionados mais escuros, porque no fundo branco estavam difíceis de ver. `game-lol.png` (120 px, recortado da imagem do usuário) substitui o `game-lol.svg`; fora de uso, os ícones do rodapé e da caixa de conta ficam em cinza a 20% de brilho e 85% de opacidade, no lugar de cinza a 40% ([[cards]]).
+- Teste novo e um ajustado no JS. Conferido na prévia num Edge sem janela.
+
+## 2026-11-29 · Eclipse 2.36.1: rodapé no mesmo branco da Riot
+
+- Pedido do usuário: o branco da barra de baixo do Eclipse não era o da coluna de login da Riot. O fundo da barra passou de `#ffffff` para `#fcfcfc`, a cor do painel da Riot que a cobertura do login já usa ([[cards]]).
+- Teste novo no JS amarra a cor da barra à da cobertura. Medido na prévia num Edge sem janela: `#fcfcfc`.
+
+## 2026-11-29 · Eclipse 2.36.0: só o fundo escuro
+
+- Pedido do usuário: "faça com que exista apenas o modo escuro e retire o icone de mudar". O fundo escuro ficou fixo e saíram o botão de lua e sol, os textos do tema e a configuração `pageTheme` ([[ADR-056 Só o fundo escuro]], substitui a [[ADR-049 Fundo escuro opcional]]). A webview dos [[cards]] nasce escura para não piscar clara.
+- Testes ajustados no Rust ([[managerService]], [[store]]) e no JS. Conferido na prévia num Edge sem janela: fundo escuro e a faixa só com placas/lista e Configurações.
+
+## 2026-11-29 · Eclipse 2.35.0: cancelar o login deixa a Riot aberta
+
+- Pedido do usuário: ao cancelar, o Riot Client "fechava"; ele quer cancelar só o login e o início do jogo e continuar na Riot e no Eclipse. O `sign-in.log` real mostrou os dois cancelamentos de 2026-11-30 (UTC) logo depois de "Starting Riot services in the background…": a Riot tinha sido fechada e religada escondida, e ficava sem janela. Agora, cancelado, o [[signInFlow]] reabre a interface da Riot se a tinha fechado ou escondido, fecha o jogo se já o tinha pedido, e traz a Riot para a frente.
+- Dois testes novos no Rust. Não conferido na Riot real.
+
+## 2026-11-29 · Eclipse 2.34.1: sem quadrado escuro na tela de etapas
+
+- Relato do usuário com captura: um quadrado escuro ao lado da etapa 2 enquanto a etapa 1 dizia "Starting Riot services in the background…". Era o furo de 11 × 11 px que a coluna deixa para o observador ler o painel da Riot. Nessa etapa a Riot fecha a janela para reiniciar, a sobreposição espera onde estava, e o furo mostrava o que estava atrás. Agora o furo fecha enquanto a Riot está sem janela e reabre quando ela volta ([[riotOverlay]]).
+- Teste ajustado no Rust. Não conferido na Riot real.
+
+## 2026-11-29 · Eclipse 2.34.0: Riot e League fora do grupo do Eclipse no Gerenciador de Tarefas
+
+- O usuário viu "Eclipse (12)" com 1,6 GB no Gerenciador de Tarefas; quase tudo era o League e o Riot Client, criados pelo Eclipse e por isso agrupados sob ele. Pedido: "acho bom separar, pois o usuario que nao entende pode pensar que o eclipse realmente ocupa tudo isso sozinho". Agora o [[riotProcess]] pede ao Explorer que abra o Riot Client, pelo módulo novo [[shellLaunch]], e só cai no início direto se o Explorer não atender ([[ADR-055 Riot Client aberto pelo Explorer]]).
+- Testes novos no Rust. Conferido com o `PING.EXE` do Windows aberto pelo mesmo caminho: o pai era o `explorer.exe`. Não conferido com o Riot Client real.
+- O teste `the_observer_self_test_passes_using_only_its_own_off_screen_windows` falhou nesta máquina com `self-test-top`. Ele confere a ordem das janelas na tela e não passa pelo código mudado; passou na rodada seguinte, na 2.34.1.
+
+## 2026-11-26 · Eclipse 2.33.0: aviso de atualização nos cartões
+
+- Pedido do usuário, depois de atualizar um notebook da 2.28.1 pelo menu da bandeja: "acho muito ruim do usuario atualizar dessa forma, tem como aparecer um aviso na tela". Com uma versão nova, os cartões mostram uma faixa no topo com **Atualizar agora**, que faz o mesmo que o item da bandeja ([[ADR-054 Aviso de atualização nos cartões]], revisão na [[ADR-045 Atualização pelo GitHub]]).
+- O [[updates]] ganhou `status()`, `blocked()` e o gancho `on_status`; o [[managerService]] ganhou o comando `installUpdate`, o canal `update-status` e o campo `update` no `init`, os dois por uma lista fechada (`public_update`); o [[manager-preload]], `installUpdate()` e `onUpdateStatus`; os [[cards]], a faixa e o `updateView`. A bandeja e o balão continuam.
+- Testes novos no Rust e no JS. A faixa conferida na prévia num Edge sem janela. A instalação pela faixa não foi conferida de verdade: só dá quando houver um release mais novo que a versão instalada.
+
 ## 2026-11-26 · Eclipse 2.32.2: termos recusados logo depois do login são pedidos de novo
 
 - Relato do usuário: a conta entrou, o LoL não abriu e a interface do Eclipse sumiu, sem pedido de termos na Riot. O log mostrou HTTP 464 `eula_not_accepted` 2 s depois do login, e o Jogar seguinte, 38 s depois, foi aceito sem aceitar nada. Agora o pedido do jogo é repetido a cada 3 s por até 20 s antes de mostrar a Riot ([[signInFlow]], [[ADR-053 Etapas do login na tela até o jogo abrir]]).
 - Dois testes novos e dois ajustados. Não conferido na Riot real.
 - Na publicação, o clippy do CI recusou dois trechos do [[riotLogo]] (`map_or(true, …)` e o tipo da memória do logo); trocados por `is_none_or` e um apelido de tipo, sem mudança de comportamento, e o Setup gerado de novo.
+- Publicado em 2026-11-26 a pedido do usuário: PR #10 no `main` (versões 2.28.2 a 2.32.2) e release `v2.32.2` com Setup, `.sig` e `latest.json`; o endereço da atualização responde com a 2.32.2 e o SHA-256 do Setup confere. Testes do CI verdes. Sem a conferência na Riot real do guia ([[Publicar no GitHub]]).
 
 ## 2026-11-26 · Eclipse 2.32.1: sessão guardada não some depois do jogo
 

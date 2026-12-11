@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use eclipse::application::app_ports::{running_games_json, save_leaving_session, AppPorts, Leaving, KEPT_OWNER, KEPT_PREVIOUS, OPEN_FAILED, UNCONFIRMED};
+use eclipse::application::app_ports::{running_games_json, save_leaving_session, AppPorts, Leaving, KEPT_OWNER, KEPT_PREVIOUS, OPEN_FAILED, UNCONFIRMED, UPDATING};
 use eclipse::application::manager_service::ManagerPorts;
 use eclipse::application::rank_api::{regions_json, VAL_REGIONS};
 use eclipse::application::refresher::{RefreshHooks, Refresher};
@@ -41,6 +41,8 @@ fn ports(changed: Arc<Mutex<Vec<Value>>>, opened: Arc<Mutex<Vec<String>>>) -> (A
         seen_account: Box::new(|| Some(RiotId::new("Seen", "BR1"))),
         startup: Box::new(|turn| Some(turn.unwrap_or(false))),
         version: "1.0.0".into(),
+        update_status: Box::new(|| json!({ "version": "2.40.0", "installing": false })),
+        install_update: Box::new(|| json!({ "ok": false, "reason": "busy" })),
     };
     (ports, timers, dir)
 }
@@ -59,6 +61,8 @@ fn the_cards_get_regions_version_and_refresh_times_from_the_app() {
     assert_eq!(ports.operation(), Value::Null);
     assert_eq!(ports.active_account_id(), None);
     assert_eq!(ports.start_with_windows(None), Some(false));
+    assert_eq!(ports.update_status(), json!({ "version": "2.40.0", "installing": false }));
+    assert_eq!(ports.install_update(), json!({ "ok": false, "reason": "busy" }));
     assert_eq!(ports.start_with_windows(Some(true)), Some(true));
 }
 
@@ -86,6 +90,15 @@ fn a_sign_in_the_service_refuses_comes_back_as_a_conflict() {
     assert_eq!(failure.status, 409);
     assert!(!failure.message.is_empty());
     assert_eq!(ports.cancel_sign_in(), ports.cancel_sign_in());
+}
+
+#[test]
+fn no_sign_in_starts_while_eclipse_downloads_and_installs_an_update() {
+    let (mut ports, _timers, _dir) = ports(Arc::default(), Arc::default());
+    ports.update_status = Box::new(|| json!({ "version": "2.40.0", "installing": true }));
+    let failure = ports.start_sign_in("missing", "lol").unwrap_err();
+    assert_eq!((failure.status, failure.message.as_str()), (409, UPDATING));
+    assert_eq!(ports.operation(), Value::Null);
 }
 
 const REMEMBERED: &str = "riot-login:\n  persist:\n    session:\n      cookies:\n        - name: \"ssid\"\n";

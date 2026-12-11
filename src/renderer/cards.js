@@ -1,12 +1,12 @@
-import { GAME_QUEUES, GAME_NAMES, GAME_SHORT, LAYOUTS, RIOT_GAMES, layoutOf, pageThemeOf, otherPageTheme, accountView, riotView, selectionView, queueLabel } from './cardView.js';
-import { SORTS, ACCOUNT_GAMES, sortOf, gamesOf, toggleGame, tierOptions, visibleAccounts, canReorder, moveId, usage, parseBatch, countLabel, startsSearch, toggleSelection, keptSelection } from './cardList.js';
+import { GAME_QUEUES, GAME_NAMES, GAME_SHORT, LAYOUTS, RIOT_GAMES, layoutOf, accountView, riotView, selectionView, queueLabel } from './cardView.js';
+import { SORTS, ACCOUNT_GAMES, sortOf, gamesOf, toggleGame, tierOptions, visibleAccounts, canReorder, moveId, usage, parseBatch, duplicateOf, countLabel, startsSearch, toggleSelection, keptSelection } from './cardList.js';
 import { VAL_GROUPS } from './ranks.js';
 import { textFor, translatePage } from './cardsText.js';
 import { createSounds, hoverSound, clickSound, changeSound } from './sounds.js';
 import { dragSpot } from './windowDrag.js';
 import { createBanners } from './banners.js';
 import { patchList, within } from './cardPatch.js';
-import { startupChange, signingState } from './cardView.js';
+import { startupChange, signingState, updateView } from './cardView.js';
 
 const api = window.api;
 const $ = selector => document.querySelector(selector);
@@ -14,11 +14,12 @@ const sounds = createSounds();
 const banners = createBanners();
 let entered = '';
 let hovered = null;
-const state = { accounts: [], selectedId: null, game: 'lol', stats: 'lol', operation: null, regions: {}, settings: {}, editing: null, submitting: false, lastRefresh: null, refreshing: false, seenAccount: null, startWithWindows: null, filters: { query: '', region: '', tier: '' }, addMode: 'single' };
+const state = { accounts: [], selectedId: null, game: 'lol', stats: 'lol', operation: null, cancelling: false, regions: {}, settings: {}, editing: null, submitting: false, lastRefresh: null, refreshing: false, seenAccount: null, startWithWindows: null, filters: { query: '', region: '', tier: '' }, addMode: 'single', update: null, updateDismissed: null };
 const drag = { id: null, pointer: null, startX: 0, startY: 0, active: false, target: null, after: false, ended: false };
 const t = () => textFor(state.settings.language);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 const busy = () => state.submitting || state.operation?.status === 'running';
+const updating = () => state.update?.installing === true;
 const hex = value => typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value);
 const reorderable = () => canReorder({ ...state.filters, sort: sortOf(state.settings) });
 let translated = null;
@@ -37,6 +38,19 @@ function updatedText() {
   if (minutes < 60) return text.updatedMinutes(minutes);
   if (minutes < 1440) return text.updatedHours(Math.floor(minutes / 60));
   return text.updatedDays(Math.floor(minutes / 1440));
+}
+
+function renderUpdate(text) {
+  const view = updateView(state.update, { busy: busy(), dismissed: state.updateDismissed }, text);
+  $('#update').hidden = view.hidden;
+  if (view.hidden) return;
+  $('#update-title').textContent = view.title;
+  $('#update-hint').textContent = view.hint;
+  $('#update-now').textContent = view.button;
+  $('#update-now').disabled = view.disabled;
+  $('#update-dismiss').hidden = !view.dismissable;
+  $('#update-dismiss').title = text.updateDismiss;
+  $('#update-dismiss').setAttribute('aria-label', text.updateDismiss);
 }
 
 function notice(text = '') { $('#notice').textContent = text; $('#notice').hidden = !text; }
@@ -105,13 +119,16 @@ function render() {
   $('#count').textContent = countLabel({ shown: shown.length, total: state.accounts.length, inGame: visibleAccounts(state.accounts, { game: state.game, stats: state.stats }).length }, text);
   $('#updated').textContent = updatedText();
   const running = state.operation?.status === 'running';
+  if (!running) state.cancelling = false;
+  const cancelling = running && state.cancelling;
   $('#status').hidden = !running || !state.operation.needsAttention;
   $('#status-text').textContent = text.attention;
   for (const element of document.querySelectorAll('#games button, .view-bar button')) element.disabled = busy();
-  $('#play').disabled = running ? false : busy() || !selected?.hasPassword;
+  $('#play').disabled = running ? cancelling : busy() || updating() || !selected?.hasPassword;
   $('#play').classList.toggle('is-cancel', running);
-  $('#play').innerHTML = running ? esc(text.cancel) : busy() ? esc(text.signingIn) : `${esc(state.game === 'riot' ? text.enter : text.play)} <span aria-hidden="true">→</span>`;
+  $('#play').innerHTML = cancelling ? esc(text.cancelling) : running ? esc(text.cancel) : busy() ? esc(text.signingIn) : `${esc(state.game === 'riot' ? text.enter : text.play)} <span aria-hidden="true">→</span>`;
   sounds.setEnabled(state.settings.uiSounds !== false);
+  renderUpdate(text);
   $('#selected-label').hidden = !selected;
   const chosen = selectionView(selected, state.game, state.regions, text);
   $('#selected-name').textContent = chosen.name;
@@ -119,11 +136,6 @@ function render() {
   $('#selected-name').title = chosen.name;
   $('#selected-detail').title = chosen.detail;
   document.body.dataset.theme = state.game;
-  const page = pageThemeOf(state.settings);
-  document.documentElement.dataset.page = page;
-  const pageLabel = page === 'dark' ? text.lightPage : text.darkPage;
-  $('#page-theme').title = pageLabel;
-  $('#page-theme').setAttribute('aria-label', pageLabel);
   for (const button of document.querySelectorAll('[data-game]')) button.setAttribute('aria-pressed', String(button.dataset.game === state.game));
   for (const button of document.querySelectorAll('#layout [data-layout]')) button.setAttribute('aria-pressed', String(button.dataset.layout === layout));
   const cards = $('#cards');
@@ -166,7 +178,7 @@ function avatar(view, className) {
 }
 
 function signingBadge(text) {
-  return `<span class="signing" aria-hidden="true"><span class="signing-ring"></span>${esc(text.signingIn)}</span>`;
+  return `<span class="signing" aria-hidden="true"><span class="signing-ring"></span>${esc(state.cancelling ? text.cancelling : text.signingIn)}</span>`;
 }
 
 function who(view) {
@@ -256,7 +268,7 @@ function row(view, text) {
 
 async function reload() {
   const data = await api.init();
-  Object.assign(state, { accounts: data.accounts || [], regions: data.regions || {}, settings: data.settings || {}, operation: data.operation, lastRefresh: data.lastRefresh || null, seenAccount: data.seenAccount || null, startWithWindows: typeof data.startWithWindows === 'boolean' ? data.startWithWindows : null });
+  Object.assign(state, { accounts: data.accounts || [], regions: data.regions || {}, settings: data.settings || {}, operation: data.operation, lastRefresh: data.lastRefresh || null, seenAccount: data.seenAccount || null, startWithWindows: typeof data.startWithWindows === 'boolean' ? data.startWithWindows : null, update: data.update || null });
   render();
 }
 
@@ -439,20 +451,25 @@ $('#delete-account').addEventListener('click', async () => {
   catch { $('#account-form .form-error').textContent = t().removeFailed; }
 });
 function playAccount(id) {
-  if (busy() || !state.accounts.some(account => account.id === id)) return;
+  if (busy() || updating() || !state.accounts.some(account => account.id === id)) return;
   state.selectedId = id;
   render();
   play();
 }
 
 $('#play').addEventListener('click', () => {
-  if (state.operation?.status === 'running') return api.cancelSignIn().catch(() => notice(t().cancelFailed));
+  if (state.operation?.status === 'running') {
+    if (state.cancelling) return;
+    state.cancelling = true;
+    render();
+    return api.cancelSignIn().catch(() => { state.cancelling = false; render(); notice(t().cancelFailed); });
+  }
   play();
 });
 
 async function play() {
   const account = state.accounts.find(item => item.id === state.selectedId);
-  if (busy() || !account?.hasPassword) return;
+  if (busy() || updating() || !account?.hasPassword) return;
   const game = state.game;
   try {
     state.submitting = true; render(); notice();
@@ -484,8 +501,9 @@ function shared(form) {
 
 async function addBatch(form) {
   const text = t();
-  const { accounts, errors, tooMany } = parseBatch(form.elements.batch.value, shared(form));
+  const { accounts, errors, duplicates, tooMany } = parseBatch(form.elements.batch.value, shared(form), state.accounts);
   if (errors.length) throw new Error(text.batchInvalid(errors));
+  if (duplicates.length) throw new Error(text.batchDuplicate(duplicates[0].line, duplicates[0].name));
   if (!accounts.length) throw new Error(text.batchEmpty);
   if (tooMany) throw new Error(text.batchTooMany);
   try { await api.addAccounts(accounts); }
@@ -503,11 +521,13 @@ $('#account-form').addEventListener('submit', async event => {
       $('#account-dialog').close(); await reload(); notice(message);
       return;
     }
-    const split = form.elements.riotId.value.trim().lastIndexOf('#');
-    if (split < 1) throw new Error(t().riotIdInvalid);
+    const riotId = form.elements.riotId.value.trim(), split = riotId.lastIndexOf('#');
+    if (split < 1 || !riotId.slice(split + 1).trim()) throw new Error(t().riotIdInvalid);
     const previous = state.editing;
-    const input = { gameName: form.elements.riotId.value.trim().slice(0, split), tagLine: form.elements.riotId.value.trim().slice(split + 1), username: form.elements.username.value.trim(), valRegion: previous?.valRegion || '', note: previous?.note || '', lastSeason: previous?.lastSeason || {}, ban: previous?.ban || null, ...shared(form) };
+    const input = { gameName: riotId.slice(0, split).trim(), tagLine: riotId.slice(split + 1).trim(), username: form.elements.username.value.trim(), valRegion: previous?.valRegion || '', note: previous?.note || '', lastSeason: previous?.lastSeason || {}, ban: previous?.ban || null, ...shared(form) };
     if (previous) input.id = previous.id;
+    const twin = duplicateOf(state.accounts, input, previous);
+    if (twin) throw new Error(t().duplicateAccount(`${twin.gameName}#${twin.tagLine}`));
     if (form.elements.password.value) input.password = form.elements.password.value;
     try { await api.saveAccount(input); }
     catch { throw new Error(t().saveAccountFailed); }
@@ -566,10 +586,6 @@ $('#games').addEventListener('click', event => {
   if (GAME_QUEUES[state.game] && state.stats !== state.game) { state.stats = state.game; state.filters.tier = ''; }
   render();
 });
-$('#page-theme').addEventListener('click', () => {
-  if (busy()) return;
-  saveView('pageTheme', otherPageTheme(pageThemeOf(state.settings)));
-});
 $('#layout').addEventListener('click', event => {
   const layout = event.target.closest('[data-layout]')?.dataset.layout;
   if (!LAYOUTS.includes(layout) || busy() || layout === layoutOf(state.settings)) return;
@@ -591,6 +607,15 @@ document.addEventListener('keydown', event => {
 document.addEventListener('visibilitychange', () => { if (document.hidden) for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close(); });
 api.onAccountUpdated(account => { const index = state.accounts.findIndex(item => item.id === account.id); if (index >= 0) state.accounts[index] = account; else state.accounts.push(account); notice(); render(); });
 api.onSignInOperation(operation => { state.operation = operation; render(); });
+api.onUpdateStatus(update => { state.update = update || null; render(); });
+$('#update-now').addEventListener('click', async () => {
+  $('#update-now').disabled = true;
+  const result = await api.installUpdate().catch(() => null);
+  if (result?.ok) { state.update = { ...state.update, installing: true }; return render(); }
+  render();
+  if (result?.reason === 'busy') notice(t().updateBusy);
+});
+$('#update-dismiss').addEventListener('click', () => { state.updateDismissed = state.update?.version || null; render(); });
 api.onRefreshProgress(progress => { state.refreshing = progress.done < progress.total; if (state.refreshing) return render(); reload().catch(() => render()); });
 setInterval(() => { $('#updated').textContent = updatedText(); }, 30000);
 reload().catch(() => { render(); notice(t().loadFailed); });

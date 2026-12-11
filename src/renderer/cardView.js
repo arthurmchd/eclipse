@@ -6,9 +6,6 @@ export const GAME_SHORT = { lol: 'League', val: 'VALORANT', tft: 'TFT' };
 export const LAYOUTS = ['plates', 'list'];
 
 export const layoutOf = settings => settings?.cardLayout === 'list' ? 'list' : 'plates';
-export const PAGE_THEMES = ['light', 'dark'];
-export const pageThemeOf = settings => settings?.pageTheme === 'dark' ? 'dark' : 'light';
-export const otherPageTheme = theme => theme === 'dark' ? 'light' : 'dark';
 
 function climbView(climb, text) {
   if (!climb) return null;
@@ -66,7 +63,7 @@ export function accountView(account, game, text) {
 
 export const RIOT_GAMES = ['lol', 'val', 'tft'];
 export const RIOT_ACCENT = '#d13639';
-const GAME_ICONS = { lol: 'assets/game-lol.svg', val: 'assets/game-val.png', tft: 'assets/game-tft.svg' };
+const GAME_ICONS = { lol: 'assets/game-lol.png', val: 'assets/game-val.png', tft: 'assets/game-tft.svg' };
 
 export function riotView(account, games, region, text) {
   const lol = account.stats?.lol;
@@ -94,3 +91,19 @@ export const signingState = (operation, id) => {
   const running = operation?.status === 'running';
   return { running, playing: running && typeof id === 'string' && operation.accountId === id };
 };
+
+const VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,4}$/;
+
+export function updateView(update, { busy = false, dismissed = null } = {}, text) {
+  const version = typeof update?.version === 'string' && VERSION.test(update.version) ? update.version : null;
+  const installing = Boolean(version) && update.installing === true;
+  if (!version || (dismissed === version && !installing)) return { hidden: true };
+  return {
+    hidden: false,
+    title: text.updateTitle(version),
+    hint: installing ? text.updateInstalling : busy ? text.updateAfterSignIn : text.updateHint,
+    button: installing ? text.updateWorking : text.updateNow,
+    disabled: installing || busy,
+    dismissable: !installing,
+  };
+}

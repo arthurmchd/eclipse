@@ -16,8 +16,10 @@ pub type Opener = Box<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 pub type SettingsChanged = Box<dyn Fn(&Map<String, Value>) + Send + Sync>;
 pub type SeenAccount = Box<dyn Fn() -> Option<RiotId> + Send + Sync>;
 pub type Startup = Box<dyn Fn(Option<bool>) -> Option<bool> + Send + Sync>;
+pub type UpdatePort = Box<dyn Fn() -> Value + Send + Sync>;
 
 pub const OPEN_FAILED: &str = "Could not open the link";
+pub const UPDATING: &str = "Eclipse is updating. Play after it opens again";
 
 pub fn running_games_json(games: RunningGames) -> Value {
     json!({ "lol": games.lol, "val": games.val, "tft": games.tft, "2xko": games.xko, "lor": games.lor, "client": games.client, "clientWindow": games.client_window })
@@ -32,6 +34,8 @@ pub struct AppPorts {
     pub seen_account: SeenAccount,
     pub startup: Startup,
     pub version: String,
+    pub update_status: UpdatePort,
+    pub install_update: UpdatePort,
 }
 
 impl ManagerPorts for AppPorts {
@@ -44,6 +48,9 @@ impl ManagerPorts for AppPorts {
     }
 
     fn start_sign_in(&self, id: &str, game: &str) -> Result<Value, Failure> {
+        if (self.update_status)().get("installing") == Some(&Value::Bool(true)) {
+            return Err(Failure::new(UPDATING, 409));
+        }
         self.sign_in.start_from_manager(id, game).map_err(|message| Failure::new(&message, 409))
     }
 
@@ -86,6 +93,14 @@ impl ManagerPorts for AppPorts {
 
     fn start_with_windows(&self, turn: Option<bool>) -> Option<bool> {
         (self.startup)(turn)
+    }
+
+    fn update_status(&self) -> Value {
+        (self.update_status)()
+    }
+
+    fn install_update(&self) -> Value {
+        (self.install_update)()
     }
 }
 

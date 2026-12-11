@@ -47,10 +47,11 @@
   look('4', 'ahri/skins/base/images/ahri_splash_centered_0', 'tooltip_choncc_classic_tier1');
   look('6', 'garen/skins/base/images/garen_splash_centered_0');
 
-  let settings = { refreshMinutes: 30, staySignedIn: true, riotClientPath: '', language: 'pt', cardLayout: 'plates', cardSort: 'manual', pageTheme: 'light', uiSounds: true, riotApiKeyMasked: 'RGAPI-12…ab34', henrikApiKeyMasked: '' };
+  let settings = { refreshMinutes: 30, staySignedIn: true, riotClientPath: '', language: 'pt', cardLayout: 'plates', cardSort: 'manual', uiSounds: true, riotApiKeyMasked: 'RGAPI-12…ab34', henrikApiKeyMasked: '' };
   let startWithWindows = false;
   let lastRefresh = iso(7 * 60000);
   let activeSignIn = null;
+  let update = { version: '2.33.0', installing: false };
   const listeners = {};
   const emit = (ch, p) => (listeners[ch] || []).forEach((cb) => cb(p));
   const on = (ch) => (cb) => ((listeners[ch] ||= []).push(cb), () => (listeners[ch] = listeners[ch].filter((x) => x !== cb)));
@@ -58,7 +59,7 @@
   const nextRefresh = () => new Date(now + 22 * 60000 + 59000).toISOString();
 
   window.api = {
-    init: async () => ({ accounts, settings, seenAccount: { gameName: 'Night Owl', tagLine: 'BR1' }, regions: REGIONS, valRegions: ['br', 'na', 'latam', 'eu', 'kr', 'ap'], lastRefresh, nextRefresh: nextRefresh(), version: '1.0.0', startWithWindows }),
+    init: async () => ({ accounts, settings, seenAccount: { gameName: 'Night Owl', tagLine: 'BR1' }, regions: REGIONS, valRegions: ['br', 'na', 'latam', 'eu', 'kr', 'ap'], lastRefresh, nextRefresh: nextRefresh(), version: '1.0.0', startWithWindows, update }),
     saveAccount: async (input) => {
       const { password, ...rest } = input;
       let acc = accounts.find((a) => a.id === input.id);
@@ -103,6 +104,11 @@
     minimizeRiot: async () => ({ ok: true }),
     dragRiot: async () => ({ ok: true }),
     closeRiot: async () => ({ ok: true }),
+    installUpdate: async () => {
+      if (activeSignIn) return { ok: false, reason: 'busy' };
+      emit('update-status', (update = { ...update, installing: true }));
+      return { ok: true };
+    },
     cancelSignIn: async () => {
       if (activeSignIn) activeSignIn.cancelled = true;
       return { ok: true };
@@ -116,5 +122,6 @@
     onNextRefresh: on('next-refresh'),
     onSignInStatus: on('sign-in-status'),
     onSignInOperation: on('sign-in-operation'),
+    onUpdateStatus: on('update-status'),
   };
 })();

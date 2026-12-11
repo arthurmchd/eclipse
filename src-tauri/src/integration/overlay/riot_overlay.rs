@@ -5,15 +5,15 @@ use serde_json::Value;
 use super::overlay_cover::CoverSteps;
 use super::overlay_toggle::toggle_rect;
 use crate::application::timers::Timers;
-use crate::platform::windows::riot_window_observer::{RiotWindowObserver, Target, PANEL_POINT};
+use crate::platform::windows::riot_window_observer::{RiotWindowObserver, Target};
 use crate::riot::riot_app_controls::CloseMode;
 use crate::riot::riot_authentication::{AuthKind, AuthState};
 use crate::riot::Cancel;
 
-pub const PANEL_HOLE: i32 = 5;
 pub const LAYOUT_MS: u64 = 750;
 pub const CHECK_FRESH_MS: f64 = 2500.0;
 pub const REST_AFTER_MS: f64 = 2000.0;
+pub const COVER_PAINT_MS: u64 = 120;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rect {
@@ -45,13 +45,12 @@ pub struct ShapeOptions {
     pub corner: f64,
     pub top: i32,
     pub covered: bool,
-    pub sealed: bool,
     pub toggle: bool,
 }
 
 impl Default for ShapeOptions {
     fn default() -> Self {
-        Self { hidden: false, corner: 0.0, top: 0, covered: false, sealed: false, toggle: true }
+        Self { hidden: false, corner: 0.0, top: 0, covered: false, toggle: true }
     }
 }
 
@@ -101,28 +100,6 @@ pub fn cards_rect(size: Size) -> Rect {
     Rect::new(left, 0, (size.width - left).max(1), size.height.max(1))
 }
 
-pub fn panel_hole(size: Size) -> Rect {
-    let x = round(size.width as f64 * PANEL_POINT.0);
-    let y = round(size.height as f64 * PANEL_POINT.1);
-    Rect::new(x - PANEL_HOLE, y - PANEL_HOLE, PANEL_HOLE * 2 + 1, PANEL_HOLE * 2 + 1)
-}
-
-pub fn without(rect: Rect, hole: Rect) -> Vec<Rect> {
-    let left = rect.x.max(hole.x);
-    let top = rect.y.max(hole.y);
-    let right = (rect.x + rect.width).min(hole.x + hole.width);
-    let bottom = (rect.y + rect.height).min(hole.y + hole.height);
-    if left >= right || top >= bottom {
-        return vec![rect];
-    }
-    vec![
-        Rect::new(rect.x, rect.y, rect.width, top - rect.y),
-        Rect::new(rect.x, top, left - rect.x, bottom - top),
-        Rect::new(right, top, rect.x + rect.width - right, bottom - top),
-        Rect::new(rect.x, bottom, rect.width, rect.y + rect.height - bottom),
-    ]
-}
-
 fn rounded_rows(insets: &[i32], x: i32, top: i32, bottom: i32, width: i32, from_left: bool) -> (Vec<Rect>, Vec<Rect>) {
     let row = |inset: i32, y: i32| if from_left { Rect::new(x + inset, y, width - inset, 1) } else { Rect::new(x, y, width - inset, 1) };
     let upper = insets.iter().enumerate().map(|(index, inset)| row(*inset, top + index as i32)).collect();
@@ -130,7 +107,7 @@ fn rounded_rows(insets: &[i32], x: i32, top: i32, bottom: i32, width: i32, from_
     (upper, lower)
 }
 
-pub fn cover_shape(size: Size, corner: f64, top: i32, sealed: bool) -> Vec<Rect> {
+pub fn cover_shape(size: Size, corner: f64, top: i32) -> Vec<Rect> {
     let area = cards_left(size.width);
     let inner = size.height - top;
     if area <= 0 {
@@ -140,8 +117,7 @@ pub fn cover_shape(size: Size, corner: f64, top: i32, sealed: bool) -> Vec<Rect>
     let rows = insets.len() as i32;
     let (upper, lower) = rounded_rows(&insets, 0, top, size.height, area, true);
     let column = Rect::new(0, top + rows, area, inner - rows * 2);
-    let middle = if sealed { vec![column] } else { without(column, panel_hole(size)) };
-    upper.into_iter().chain(middle).chain(lower).filter(|part| part.width > 0 && part.height > 0).collect()
+    upper.into_iter().chain(std::iter::once(column)).chain(lower).filter(|part| part.width > 0 && part.height > 0).collect()
 }
 
 pub fn overlay_shape(size: Size, options: ShapeOptions) -> Vec<Rect> {
@@ -152,7 +128,7 @@ pub fn overlay_shape(size: Size, options: ShapeOptions) -> Vec<Rect> {
         parts.push(toggle_rect(size));
     }
     if options.covered {
-        parts.extend(cover_shape(size, options.corner, edge, options.sealed));
+        parts.extend(cover_shape(size, options.corner, edge));
     }
     if options.hidden {
         return parts;
@@ -228,6 +204,8 @@ struct State {
     steps: Option<CoverSteps>,
     hidden: bool,
     covered: bool,
+    cover_shown: bool,
+    cover_timer: Option<u64>,
     form_hidden: bool,
     language: &'static str,
     corner: f64,
@@ -248,7 +226,7 @@ struct Inner {
 
 impl Inner {
     fn options(state: &State) -> ShapeOptions {
-        ShapeOptions { hidden: state.hidden, corner: state.corner, top: state.edge, covered: state.covered, sealed: state.signed_in, toggle: !state.form_hidden }
+        ShapeOptions { hidden: state.hidden, corner: state.corner, top: state.edge, covered: state.cover_shown, toggle: !state.form_hidden }
     }
 
     fn hide(&self, state: &mut State, rest: bool) {
@@ -277,21 +255,41 @@ impl Inner {
         }
     }
 
-    fn set_covered(&self, state: &mut State, value: bool) {
+    fn set_covered(self: &Arc<Self>, state: &mut State, value: bool) {
         if state.covered == value {
             return;
         }
         state.covered = value;
+        if let Some(timer) = state.cover_timer.take() {
+            self.timers.cancel(timer);
+        }
         if value {
             self.window.set_cover_visible(true);
-            self.window.set_toggle_visible(false);
+            let weak = Arc::downgrade(self);
+            state.cover_timer = Some(self.timers.later(COVER_PAINT_MS, Box::new(move || {
+                if let Some(inner) = weak.upgrade() {
+                    let mut state = inner.state.lock().unwrap();
+                    state.cover_timer = None;
+                    if !state.disposed && state.covered && !state.cover_shown {
+                        state.cover_shown = true;
+                        if !state.form_hidden {
+                            inner.window.set_toggle_visible(false);
+                        }
+                        inner.reshape(&mut state);
+                        inner.layout(&mut state);
+                    }
+                }
+            })));
+            return;
         }
-        self.reshape(state);
-        if !value {
-            self.window.set_cover_visible(false);
-            if !state.form_hidden {
-                self.window.set_toggle_visible(true);
-            }
+        let shown = state.cover_shown;
+        if shown {
+            state.cover_shown = false;
+            self.reshape(state);
+        }
+        self.window.set_cover_visible(false);
+        if shown && !state.form_hidden {
+            self.window.set_toggle_visible(true);
         }
     }
 
@@ -300,11 +298,11 @@ impl Inner {
             return;
         }
         state.form_hidden = value;
-        if value && !state.covered {
+        if value && !state.cover_shown {
             self.window.set_toggle_visible(false);
         }
         self.reshape(state);
-        if !value && !state.covered {
+        if !value && !state.cover_shown {
             self.window.set_toggle_visible(true);
         }
     }
@@ -333,7 +331,7 @@ impl Inner {
         match state.target.clone() {
             None if state.size.is_some() => self.reveal(state),
             None => self.hide(state, false),
-            Some(target) if target.minimized || (target.dimmed && !state.signed_in) => self.hide(state, false),
+            Some(target) if target.minimized => self.hide(state, false),
             Some(target) => self.place(state, &target),
         }
     }
@@ -461,6 +459,8 @@ impl RiotOverlay {
             steps: None,
             hidden: false,
             covered: false,
+            cover_shown: false,
+            cover_timer: None,
             form_hidden: false,
             language: "pt",
             corner: 0.0,
@@ -487,7 +487,7 @@ impl RiotOverlay {
                 self.inner.window.set_cover_steps(steps);
             }
             self.inner.window.set_cover_visible(state.covered);
-            self.inner.window.set_toggle_visible(!state.covered && !state.form_hidden);
+            self.inner.window.set_toggle_visible(!state.cover_shown && !state.form_hidden);
         }
         self.inner.schedule();
     }
@@ -565,16 +565,9 @@ impl RiotOverlay {
             }
             state.steps = Some(steps);
         }
-        let sealing = state.signed_in != signed_in;
         state.signed_in = signed_in;
         state.escort = escort;
-        if state.covered == escort {
-            if sealing && state.covered {
-                self.inner.reshape(&mut state);
-            }
-        } else {
-            self.inner.set_covered(&mut state, escort);
-        }
+        self.inner.set_covered(&mut state, escort);
         self.inner.layout(&mut state);
     }
 
@@ -618,9 +611,9 @@ impl RiotOverlay {
             state.disposed = true;
             Inner::reset_session(&mut state);
             state.visible = false;
-            (state.timer.take(), state.observer.take())
+            (state.timer.take().into_iter().chain(state.cover_timer.take()).collect::<Vec<_>>(), state.observer.take())
         };
-        if let Some(id) = timer {
+        for id in timer {
             self.inner.timers.cancel(id);
         }
         if let Some(observer) = observer {

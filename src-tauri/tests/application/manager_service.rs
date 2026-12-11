@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use eclipse::application::manager_service::{Failure, ManagerEvents, ManagerPorts, ManagerService};
+use eclipse::application::manager_service::{Failure, ManagerEvents, ManagerPorts, ManagerService, DUPLICATE};
 use eclipse::application::store::{AccountInput, Store};
 use serde_json::{json, Map, Value};
 use tempfile::TempDir;
@@ -88,6 +88,15 @@ impl ManagerPorts for Ports {
             *current = on;
         }
         *startup
+    }
+
+    fn update_status(&self) -> Value {
+        json!({ "version": "2.40.0", "installing": false, "signature": "fixture-token" })
+    }
+
+    fn install_update(&self) -> Value {
+        self.record(json!(["install-update"]));
+        json!({ "ok": true })
     }
 }
 
@@ -201,6 +210,7 @@ fn management_commands_reject_unknown_fields_invalid_values_and_active_credentia
         ("closeManager", vec![]),
         ("constructor", vec![]),
         ("init", vec![json!("extra")]),
+        ("installUpdate", vec![json!("2.40.0")]),
     ];
     for key in ["streamerMode", "hideRiotClient", "closeRiotClient", "minimizeOnLaunch"] {
         requests.push(("saveSettings", vec![json!({ key: true })]));
@@ -223,6 +233,7 @@ fn a_ban_is_kept_only_in_its_known_shape() {
     let saved = f.service.dispatch("saveAccount", &[input.clone()]).unwrap();
     assert_eq!(saved["ban"], json!({ "game": "val", "permanent": false, "until": "2026-12-01T00:00:00.000Z" }));
     let mut permanent = input.clone();
+    permanent["id"] = saved["id"].clone();
     permanent["ban"] = json!({ "game": "all", "permanent": true, "until": "ignored" });
     let saved = f.service.dispatch("saveAccount", &[permanent]).unwrap();
     assert_eq!(saved["ban"], json!({ "game": "all", "permanent": true, "until": null }));
@@ -348,15 +359,12 @@ fn the_card_layout_is_saved_only_as_plates_or_list() {
 }
 
 #[test]
-fn the_page_theme_is_saved_only_as_light_or_dark() {
+fn the_page_theme_is_no_longer_a_setting_because_the_page_is_always_dark() {
     let f = fixture();
-    for theme in [json!("black"), json!("DARK"), json!(""), json!(1), Value::Null, json!(true)] {
-        let failure = f.service.dispatch("saveSettings", &[json!({ "pageTheme": theme })]).unwrap_err();
-        assert_eq!(failure.message, "Invalid setting");
+    for theme in ["light", "dark"] {
+        assert!(f.service.dispatch("saveSettings", &[json!({ "pageTheme": theme })]).is_err());
     }
-    assert!(f.ports.calls().is_empty());
-    assert_eq!(f.service.dispatch("saveSettings", &[json!({ "pageTheme": "dark" })]).unwrap()["pageTheme"], "dark");
-    assert_eq!(f.service.dispatch("saveSettings", &[json!({ "pageTheme": "light" })]).unwrap()["pageTheme"], "light");
+    assert!(f.service.dispatch("saveSettings", &[json!({ "uiSounds": true })]).unwrap().get("pageTheme").is_none());
 }
 
 #[test]
@@ -379,12 +387,14 @@ fn language_is_saved_only_as_pt_or_en_and_announces_the_settings_change() {
 fn games_are_validated_before_they_are_saved_and_tags_or_a_color_are_refused() {
     let f = fixture();
     let base = json!({ "gameName": "Meta", "tagLine": "BR1", "region": "br1", "username": "meta-fixture-user", "password": "meta-fixture-password" });
+    let saved = f.service.dispatch("saveAccount", &[base.clone()]).unwrap();
+    let mut edit = base.clone();
+    edit["id"] = saved["id"].clone();
     let with = |key: &str, value: Value| {
-        let mut input = base.clone();
+        let mut input = edit.clone();
         input[key] = value;
         input
     };
-    let saved = f.service.dispatch("saveAccount", &[base.clone()]).unwrap();
     assert!(saved.get("tags").is_none());
     assert_eq!(saved["games"], json!(["lol", "val", "tft", "2xko", "lor"]));
     let saved = f.service.dispatch("saveAccount", &[with("games", json!(["lor", "val", "lol"]))]).unwrap();
@@ -457,4 +467,68 @@ fn interface_sounds_are_saved_only_as_true_or_false() {
     let f = fixture();
     assert_eq!(f.service.dispatch("saveSettings", &[json!({ "uiSounds": true })]).unwrap()["uiSounds"], true);
     assert_eq!(status(f.service.dispatch("saveSettings", &[json!({ "uiSounds": "on" })])), 400);
+}
+
+#[test]
+fn the_cards_see_the_update_found_and_can_only_ask_to_install_it() {
+    let f = fixture();
+    let data = f.service.dispatch("init", &[]).unwrap();
+    assert_eq!(data["update"], json!({ "version": "2.40.0", "installing": false }));
+    assert_eq!(f.service.dispatch("installUpdate", &[]).unwrap(), json!({ "ok": true }));
+    assert_eq!(f.ports.calls().last().unwrap(), &json!(["install-update"]));
+    let events = ManagerEvents::default();
+    events.publish("update-status", &json!({ "version": "2.40.0", "installing": true, "url": "https://example.invalid/x.exe" }));
+    events.publish("update-status", &json!({ "version": "../../x", "installing": true }));
+    events.publish("update-status", &json!({ "version": "2.40.0", "installing": "yes" }));
+    let read = events.read(&json!(0)).unwrap();
+    let payloads: Vec<&Value> = read["events"].as_array().unwrap().iter().map(|event| &event["payload"]).collect();
+    assert_eq!(payloads, [&json!({ "version": "2.40.0", "installing": true }), &json!({ "version": null, "installing": false }), &json!({ "version": "2.40.0", "installing": false })]);
+}
+
+#[test]
+fn the_same_account_cannot_be_saved_twice_by_login_or_riot_id() {
+    let f = fixture();
+    let conflict = |result: Result<Value, Failure>| {
+        let failure = result.unwrap_err();
+        (failure.status, failure.message)
+    };
+    let new = |game: &str, tag: &str, user: &str| json!({ "gameName": game, "tagLine": tag, "region": "br1", "username": user, "password": "pw" });
+    assert_eq!(conflict(f.service.dispatch("saveAccount", &[new("Other", "NA1", " FIXTURE-USER ")])), (409, DUPLICATE.to_string()));
+    assert_eq!(conflict(f.service.dispatch("saveAccount", &[new("example", "br1", "someone-else")])), (409, DUPLICATE.to_string()));
+    let other = f.service.dispatch("saveAccount", &[new("Other", "NA1", "other-user")]).unwrap();
+    let mut edit = new("Other", "NA1", "fixture-user");
+    edit["id"] = other["id"].clone();
+    edit.as_object_mut().unwrap().remove("password");
+    assert_eq!(status(f.service.dispatch("saveAccount", &[edit.clone()])), 409);
+    edit["username"] = json!("other-user");
+    edit["games"] = json!(["lol"]);
+    assert_eq!(f.service.dispatch("saveAccount", &[edit]).unwrap()["games"], json!(["lol"]));
+    assert_eq!(f.store.lock().unwrap().list_accounts().len(), 2);
+}
+
+#[test]
+fn a_batch_refuses_a_line_that_repeats_a_saved_account_or_an_earlier_line() {
+    let f = fixture();
+    let line = |game: &str, user: &str| json!({ "gameName": game, "tagLine": "BR1", "region": "br1", "username": user, "password": "pw" });
+    let failure = f.service.dispatch("addAccounts", &[json!([line("First", "first-user"), line("Second", "FIRST-USER")])]).unwrap_err();
+    assert_eq!((failure.status, failure.message), (409, format!("Line 2: {DUPLICATE}")));
+    let failure = f.service.dispatch("addAccounts", &[json!([line("Example", "new-user")])]).unwrap_err();
+    assert_eq!((failure.status, failure.message), (409, format!("Line 1: {DUPLICATE}")));
+    assert_eq!(f.store.lock().unwrap().list_accounts().len(), 1);
+    assert_eq!(f.service.dispatch("addAccounts", &[json!([line("First", "first-user"), line("Second", "second-user")])]).unwrap().as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn an_account_already_saved_twice_can_still_be_edited_without_changing_who_it_is() {
+    let f = fixture();
+    let copy = f
+        .store
+        .lock()
+        .unwrap()
+        .upsert_account(AccountInput { game_name: "Example".into(), tag_line: "BR1".into(), region: "br1".into(), username: "fixture-user".into(), password: Some("pw".into()), ..AccountInput::default() })
+        .unwrap();
+    let edit = json!({ "id": copy["id"], "gameName": "Example", "tagLine": "BR1", "region": "br1", "username": "fixture-user", "games": ["val"] });
+    assert_eq!(f.service.dispatch("saveAccount", &[edit]).unwrap()["games"], json!(["val"]));
+    let renamed = json!({ "id": copy["id"], "gameName": "Example", "tagLine": "BR1", "region": "br1", "username": "fixture-user-2" });
+    assert_eq!(status(f.service.dispatch("saveAccount", &[renamed])), 409);
 }

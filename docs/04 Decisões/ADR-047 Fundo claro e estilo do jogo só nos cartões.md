@@ -7,6 +7,8 @@ tags: [adr, interface]
 
 # ADR-047 Fundo claro e estilo do jogo só nos cartões
 
+Revisada em 2026-12-11, pedido do usuário: na aba League, o botão Jogar virou o PLAY do cliente do LoL (2.38.0), e no VALORANT e no TFT, o botão de cada jogo (2.39.0, [[cards]]). Riot, 2XKO e Runeterra continuam com o Jogar vermelho.
+
 ## Contexto
 
 Pedido do usuário em 2026-11-23: "quero que cada jogo tenha uma estética diferente em cada página, porém a única coisa que eu quero que mude seja os cards. O fundo quero algo estático, moderno e parecido com a Riot e algum tom de branco."

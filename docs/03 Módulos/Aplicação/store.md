@@ -51,6 +51,7 @@ tags: [módulo]
 
 ## Invariantes e decisões
 
+- **Mesma conta (2.39.1).** 2026-12-11: `same_account(conta, nome, tag, login)` diz se uma conta salva é a mesma pelo login (aparado, sem maiúsculas) ou pelo Riot ID (`same_riot_id`, depois do `clean_name` e sem o `#` da tag). `duplicate_of(nome, tag, login, exceto)` devolve o id da primeira conta salva igual, fora a `exceto`. O [[managerService]] usa os dois para recusar uma conta repetida; o `upsert_account` e o `add_accounts` não conferem sozinhos.
 - **Jogos (2026-11-15; cinco jogos em 2026-11-20).** `upsert_account` grava `games` vindo do [[managerService]], na ordem de `ACCOUNT_GAMES` (`lol`, `val`, `tft`, `2xko`, `lor`); `games` vazio vira os cinco. O `data.json` leva `"schema": 2` desde a 2.11.0. Ao ler um arquivo sem ele (ou um backup antigo), `games` é traduzido para as abas em que a conta já aparecia: `["lol","val"]` vira os cinco, `["lol"]` vira League, TFT, 2XKO e Runeterra, `["val"]` vira VALORANT, 2XKO e Runeterra. Sem o número, uma escolha nova de League e VALORANT não se distinguiria do "todos" antigo. Conta nova começa com `pinned: false` e `signInCount: 0`. `games` entra no instantâneo dos backups; `signInCount` não, como `lastPlayed`. As etiquetas (`tags`) saíram em 2026-11-19: salvar a conta apaga as antigas, como a cor, e elas não entram mais nos backups.
 - **Sem cor (2026-11-18).** A cor do cartão saiu a pedido do usuário. `upsert_account` apaga um `color` que tenha ficado de 2.5.0 quando a conta é salva, e os backups não o copiam mais. O `note` continua gravado como antes.
 - **Várias contas num salvamento só.** `add_accounts` cria todas e grava uma vez; se a gravação falhar, nenhuma fica na memória.
@@ -84,7 +85,7 @@ tags: [módulo]
 - **Chaves em `update_settings`.** Ausente = não mexe, vazia = remove, outro valor = substitui (com `trim`).
 - **`language`** (padrão `'pt'`) guarda o idioma do Eclipse. `public_settings` devolve `'en'` só quando o valor salvo é exatamente `'en'`; qualquer outro valor, inclusive dados antigos sem o campo, vira `'pt'` ([[ADR-014 Interface em português e inglês]]).
 - **`cardLayout`** guarda o visual dos [[cards]], desde 2026-11-15: `public_settings` devolve `'list'` só quando o valor salvo é exatamente `'list'`; qualquer outro, ou a falta do campo, vira `'plates'`. Fica fora de `default_settings`: um `data.json` antigo só ganha o campo quando o usuário clica num dos ícones, e o teste do arquivo do Electron continua conferindo que ele é salvo sem mudar.
-- **`pageTheme`** guarda o fundo da página dos [[cards]], desde 2026-11-23 ([[ADR-049 Fundo escuro opcional]]): `public_settings` devolve `'dark'` só quando o valor salvo é exatamente `'dark'`; qualquer outro, ou a falta do campo, vira `'light'`.
+- **Sem `pageTheme`.** De 2026-11-23 a 2026-11-29 o campo guardava o fundo da página dos [[cards]] ([[ADR-049 Fundo escuro opcional]]). Com a página sempre escura ([[ADR-056 Só o fundo escuro]]), `SettingsInput` perdeu o campo e `public_settings` não o devolve; um valor antigo fica no arquivo sem efeito.
 - **Interface dos serviços.** `ServiceStore` é o que os serviços ([[signInService]], [[sessionKeeper]], [[rankWatcher]]) veem do store: contas, configurações, senha, sessões e atualização de campos. A implementação para `Mutex<Store>` trava o store a cada chamada; nos testes, um store em memória a implementa.
 
 ## Testes

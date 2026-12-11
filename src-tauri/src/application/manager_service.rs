@@ -5,15 +5,16 @@ use regex::Regex;
 use serde_json::{json, Map, Value};
 
 use super::language::LANGUAGES;
+use super::updates::valid_version;
 
 pub const CARD_LAYOUTS: [&str; 2] = ["plates", "list"];
-pub const PAGE_THEMES: [&str; 2] = ["light", "dark"];
 pub const CARD_SORTS: [&str; 4] = ["manual", "rank", "name", "recent"];
 pub const MAX_BATCH: usize = 50;
-use super::store::{account_riot_id, AccountInput, SettingsInput, Store, ACCOUNT_GAMES};
+pub const DUPLICATE: &str = "This account is already in Eclipse";
+use super::store::{account_riot_id, same_account, AccountInput, SettingsInput, Store, ACCOUNT_GAMES};
 use crate::riot::{same_riot_id, RiotId};
 
-pub const CHANNELS: [&str; 5] = ["account-updated", "refresh-progress", "next-refresh", "sign-in-status", "sign-in-operation"];
+pub const CHANNELS: [&str; 6] = ["account-updated", "refresh-progress", "next-refresh", "sign-in-status", "sign-in-operation", "update-status"];
 const ACCOUNT_FIELDS: [&str; 18] = ["id", "createdAt", "gameName", "tagLine", "region", "valRegion", "username", "note", "lastSeason", "ban", "pinned", "games", "signInCount", "stats", "lastPlayed", "lastGame", "hasPassword", "hasSession"];
 const GAMES: [&str; 6] = ["lol", "tft", "val", "2xko", "lor", "riot"];
 const RESERVED_KEYS: [&str; 3] = ["__proto__", "constructor", "prototype"];
@@ -51,6 +52,8 @@ pub trait ManagerPorts: Send + Sync {
     fn init_context(&self) -> Map<String, Value>;
     fn settings_changed(&self, settings: &Map<String, Value>);
     fn start_with_windows(&self, turn: Option<bool>) -> Option<bool>;
+    fn update_status(&self) -> Value;
+    fn install_update(&self) -> Value;
 }
 
 fn secret_key(key: &str) -> bool {
@@ -69,6 +72,11 @@ fn plain_object(value: &Value) -> Option<&Map<String, Value>> {
 
 fn utf16_length(value: &str) -> usize {
     value.encode_utf16().count()
+}
+
+pub fn public_update(value: &Value) -> Value {
+    let version = value.get("version").and_then(Value::as_str).filter(|version| valid_version(version));
+    json!({ "version": version, "installing": version.is_some() && value.get("installing") == Some(&Value::Bool(true)) })
 }
 
 pub fn copy_public(value: &Value) -> Value {
@@ -132,7 +140,11 @@ impl ManagerEvents {
         }
         let mut state = self.state.lock().unwrap();
         state.cursor += 1;
-        let payload = if channel == "account-updated" { public_account(payload) } else { copy_public(payload) };
+        let payload = match channel {
+            "account-updated" => public_account(payload),
+            "update-status" => public_update(payload),
+            _ => copy_public(payload),
+        };
         let event = json!({ "id": state.cursor, "channel": channel, "payload": payload });
         let size = event.to_string().len();
         if size > self.max_bytes {
@@ -184,6 +196,14 @@ fn text(value: Option<&Value>, max: usize, required: bool) -> Result<String, Fai
     Ok(text.clone())
 }
 
+fn identity(input: &AccountInput) -> Map<String, Value> {
+    let mut fields = Map::new();
+    fields.insert("gameName".into(), Value::String(input.game_name.clone()));
+    fields.insert("tagLine".into(), Value::String(input.tag_line.clone()));
+    fields.insert("username".into(), Value::String(input.username.clone()));
+    fields
+}
+
 fn valid_date(value: &str) -> bool {
     chrono::DateTime::parse_from_rfc3339(value).is_ok() || chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d").is_ok()
 }
@@ -230,7 +250,7 @@ fn games(value: Option<&Value>) -> Result<Vec<String>, Failure> {
 
 fn arity(method: &str) -> Option<(usize, usize)> {
     Some(match method {
-        "init" | "operation" | "runningGames" | "cancelSignIn" => (0, 0),
+        "init" | "operation" | "runningGames" | "cancelSignIn" | "installUpdate" => (0, 0),
         "events" | "refresh" => (0, 1),
         "saveAccount" | "addAccounts" | "reorderAccounts" | "deleteAccount" | "saveSettings" | "openExternal" => (1, 1),
         "signIn" | "pinAccount" => (2, 2),
@@ -300,6 +320,7 @@ impl ManagerService {
                 self.ports.start_sign_in(&id, game)
             }
             "cancelSignIn" => Ok(self.ports.cancel_sign_in()),
+            "installUpdate" => Ok(self.ports.install_update()),
             "saveSettings" => self.save_settings(first.unwrap()),
             "openExternal" => self.open_external(first),
             _ => Err(Failure::new("Unknown account command", 400)),
@@ -321,6 +342,7 @@ impl ManagerService {
         drop(store);
         result.insert("startWithWindows".into(), self.ports.start_with_windows(None).map_or(Value::Null, Value::Bool));
         result.insert("operation".into(), copy_public(&self.ports.operation()));
+        result.insert("update".into(), public_update(&self.ports.update_status()));
         result.insert("eventCursor".into(), json!(self.events.cursor()));
         Ok(Value::Object(result))
     }
@@ -372,7 +394,14 @@ impl ManagerService {
             Some(id) => Some(self.account(Some(id), true)?),
         };
         let clean = self.clean_account(input, &self.ports.init_context(), id)?;
-        let saved = self.store.lock().unwrap().upsert_account(clean).map_err(Failure::internal)?;
+        let mut store = self.store.lock().unwrap();
+        let before = clean.id.as_deref().and_then(|id| store.get_account(id));
+        let unchanged = before.is_some_and(|account| same_account(account, "", "", &clean.username) && same_account(account, &clean.game_name, &clean.tag_line, ""));
+        if !unchanged && store.duplicate_of(&clean.game_name, &clean.tag_line, &clean.username, clean.id.as_deref()).is_some() {
+            return Err(Failure::new(DUPLICATE, 409));
+        }
+        let saved = store.upsert_account(clean).map_err(Failure::internal)?;
+        drop(store);
         let saved = public_account(&Value::Object(saved));
         if let Some(saved_id) = saved.get("id").and_then(Value::as_str) {
             self.ports.refresh_all(Some(vec![saved_id.to_string()]));
@@ -392,7 +421,12 @@ impl ManagerService {
         for (index, item) in items.iter().enumerate() {
             let line = |failure: Failure| Failure::new(&format!("Line {}: {}", index + 1, failure.message), failure.status);
             keys(item, &["gameName", "tagLine", "region", "valRegion", "username", "password", "games"]).map_err(line)?;
-            clean.push(self.clean_account(item, &context, None).map_err(line)?);
+            let account = self.clean_account(item, &context, None).map_err(line)?;
+            let repeated = clean.iter().any(|other| same_account(&identity(other), &account.game_name, &account.tag_line, &account.username));
+            if repeated || self.store.lock().unwrap().duplicate_of(&account.game_name, &account.tag_line, &account.username, None).is_some() {
+                return Err(line(Failure::new(DUPLICATE, 409)));
+            }
+            clean.push(account);
         }
         let saved = self.store.lock().unwrap().add_accounts(clean).map_err(Failure::internal)?;
         let saved: Vec<Value> = saved.into_iter().map(|account| public_account(&Value::Object(account))).collect();
@@ -428,7 +462,7 @@ impl ManagerService {
     }
 
     fn save_settings(&self, input: &Value) -> Result<Value, Failure> {
-        keys(input, &["refreshMinutes", "staySignedIn", "riotClientPath", "language", "cardLayout", "cardSort", "pageTheme", "uiSounds", "startWithWindows", "riotApiKey", "riotTftApiKey", "henrikApiKey"])?;
+        keys(input, &["refreshMinutes", "staySignedIn", "riotClientPath", "language", "cardLayout", "cardSort", "uiSounds", "startWithWindows", "riotApiKey", "riotTftApiKey", "henrikApiKey"])?;
         let mut clean = SettingsInput::default();
         let mut startup = None;
         for (key, value) in input.as_object().unwrap() {
@@ -447,10 +481,6 @@ impl ManagerService {
                 "cardLayout" => {
                     let layout = value.as_str().filter(|layout| CARD_LAYOUTS.contains(layout)).ok_or_else(|| Failure::new("Invalid setting", 400))?;
                     clean.card_layout = Some(layout.to_string());
-                }
-                "pageTheme" => {
-                    let theme = value.as_str().filter(|theme| PAGE_THEMES.contains(theme)).ok_or_else(|| Failure::new("Invalid setting", 400))?;
-                    clean.page_theme = Some(theme.to_string());
                 }
                 "cardSort" => {
                     let sort = value.as_str().filter(|sort| CARD_SORTS.contains(sort)).ok_or_else(|| Failure::new("Invalid setting", 400))?;

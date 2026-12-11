@@ -33,7 +33,7 @@ Um modo só desde 2026-11-07 ([[ADR-028 Modo antigo removido]]): os [[cards]] so
 |---|---|
 | Aplicação | [[main]] · [[paths]] · [[store]] · [[managerService]] · [[signInService]] · [[sessionKeeper]] · [[riotWakeup]] · [[language]] · [[rankApi]] · [[opgg]] · [[rankWatcher]] · [[timers]] · [[refresher]] · [[appPorts]] · [[notices]] · [[updates]] (Tauri) |
 | Riot | [[riotClient]] · [[riotState]] · [[gameRanks]] · [[signInFlow]] · [[riotAuthentication]] · [[riotInterface]] · [[riotAppControls]] · [[riotTransport]] · [[riotProcess]] · [[riotVersion]] |
-| Windows | [[safeStorage]] (Tauri) · [[windowController]] · [[windowGuard]] · [[loginForm]] · [[win32]] · [[windowsEnvironment]] · [[riotWindowObserver]] · [[startWithWindows]] · [[toasts]] · [[electronInstance]] (Tauri) |
+| Windows | [[safeStorage]] (Tauri) · [[windowController]] · [[windowGuard]] · [[loginForm]] · [[win32]] · [[windowsEnvironment]] · [[shellLaunch]] · [[riotWindowObserver]] · [[startWithWindows]] · [[toasts]] · [[electronInstance]] (Tauri) |
 | Integração | [[riotOverlay]] · [[overlayToggle]] · [[overlayCover]] · [[overlayDrag]] (Tauri) · [[managerHost]] · [[manager-preload]] · [[backend]] · [[asar]] · [[assetProtocol]] · [[riotLogo]] · [[appUpdater]] (Tauri) |
 | Interface | [[cards]] · [[sounds]] |
 
@@ -81,11 +81,15 @@ Notas dos módulos do modo antigo ficam em `03 Módulos/Removidos/`, só como hi
 - [[ADR-046 Aviso do Manter login marcado como visto]]
 - [[ADR-047 Fundo claro e estilo do jogo só nos cartões]]
 - [[ADR-048 Arraste só pela faixa de cima]]
-- [[ADR-049 Fundo escuro opcional]]
+- [[ADR-049 Fundo escuro opcional]] (substituída)
 - [[ADR-050 Estandarte reduzido nos cartões]]
 - [[ADR-051 Certificado guardado e conexão reaproveitada na API local]]
 - [[ADR-052 Webviews da sobreposição num processo só]]
 - [[ADR-053 Etapas do login na tela até o jogo abrir]]
+- [[ADR-054 Aviso de atualização nos cartões]]
+- [[ADR-055 Riot Client aberto pelo Explorer]]
+- [[ADR-056 Só o fundo escuro]]
+- [[ADR-057 Coluna fechada durante todo o login]]
 
 - [[ADR-001 Cópia privada da interface do Riot]] (substituída)
 - [[ADR-002 Segredos protegidos pelo DPAPI]]
