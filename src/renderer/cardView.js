@@ -92,6 +92,15 @@ export const signingState = (operation, id) => {
   return { running, playing: running && typeof id === 'string' && operation.accountId === id };
 };
 
+export function attentionView(operation, text) {
+  const shown = operation?.status === 'running' && operation.needsAttention === true;
+  if (!shown) return { hidden: true, text: '' };
+  const reason = typeof operation.text === 'string' ? operation.text.trim() : '';
+  return { hidden: false, text: reason || text.attention };
+}
+
+export const failureText = (error, fallback) => (typeof error === 'string' && error.trim() ? error.trim() : fallback);
+
 const VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,4}$/;
 
 export function updateView(update, { busy = false, dismissed = null } = {}, text) {

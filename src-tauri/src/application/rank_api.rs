@@ -299,6 +299,7 @@ fn riot_id_text(game_name: &str, tag_line: &str) -> String {
 pub struct Refresh {
     pub fields: Map<String, Value>,
     pub errors: Map<String, Value>,
+    pub read: bool,
 }
 
 pub struct ApiHooks {
@@ -583,13 +584,14 @@ impl RankApi {
         let mut stats = account.get("stats").and_then(Value::as_object).cloned().unwrap_or_default();
         let mut errors = Map::new();
         let mut fields = Map::new();
+        let mut read = false;
         let game_name = text(account.get("gameName"));
         let tag_line = text(account.get("tagLine"));
         if game_name.is_empty() || tag_line.is_empty() {
             errors.insert("all".into(), Value::String("Add the Riot ID (Name#TAG) to fetch ranks".into()));
             stats.insert("errors".into(), Value::Object(errors.clone()));
             fields.insert("stats".into(), Value::Object(stats));
-            return Refresh { fields, errors };
+            return Refresh { fields, errors, read };
         }
         let cache = account.get("puuidCache").and_then(Value::as_object).filter(|cache| cache.get("puuid").is_none_or(Value::is_null)).cloned().unwrap_or_default();
         let region = text(account.get("region"));
@@ -599,6 +601,7 @@ impl RankApi {
         if !keys.riot.is_empty() {
             match self.fetch_lol(&mut lookup, &keys.riot) {
                 Ok(lol) => {
+                    read = true;
                     stats.insert("lol".into(), keep_look(lol, stats.get("lol")));
                 }
                 Err(error) => {
@@ -612,6 +615,7 @@ impl RankApi {
         if lol_failed {
             match self.fetch_opgg(&lookup.game_name, &lookup.tag_line, &region) {
                 Ok(lol) => {
+                    read = true;
                     if opgg::is_newer(&lol, stats.get("lol")) {
                         stats.insert("lol".into(), keep_look(lol, stats.get("lol")));
                     }
@@ -629,6 +633,7 @@ impl RankApi {
         if !tft_key.is_empty() {
             match self.fetch_tft(&mut lookup, tft_key) {
                 Ok(tft) => {
+                    read = true;
                     stats.insert("tft".into(), tft);
                 }
                 Err(error) => {
@@ -647,6 +652,7 @@ impl RankApi {
         if !keys.henrik.is_empty() {
             match self.fetch_valorant(account, &lookup.game_name, &lookup.tag_line, &keys.henrik) {
                 Ok(val) => {
+                    read = true;
                     stats.insert("val".into(), keep_look(val, stats.get("val")));
                 }
                 Err(error) => {
@@ -659,6 +665,6 @@ impl RankApi {
         }
         stats.insert("errors".into(), Value::Object(errors.clone()));
         fields.insert("stats".into(), Value::Object(stats));
-        Refresh { fields, errors }
+        Refresh { fields, errors, read }
     }
 }

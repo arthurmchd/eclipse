@@ -67,3 +67,16 @@ test('hovering and clicking pick the sound of the element under the pointer', as
   assert.equal(changeSound(element(['input'])), null);
   assert.equal(hoverSound(null), null);
 });
+
+test('the account dialog stays silent like the Riot sign-in screen it copies', async () => {
+  const { clickSound, changeSound } = await load();
+  const dialog = element(['#account-dialog']);
+  const submit = element(['button'], { parent: dialog });
+  const pick = element(['input[type=checkbox]'], { parent: dialog });
+  const region = element(['select'], { parent: dialog });
+  assert.equal(clickSound(submit), null);
+  assert.equal(changeSound(pick), null);
+  assert.equal(changeSound(region), null);
+  assert.equal(clickSound(element(['button'])), 'click');
+  assert.equal(changeSound(element(['select'])), 'select');
+});

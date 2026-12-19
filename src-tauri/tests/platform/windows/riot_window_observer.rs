@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use eclipse::platform::windows::login_form;
 use eclipse::platform::windows::observer_thread::{self, NativeObserver};
-use eclipse::platform::windows::riot_window_observer::{read_line, BadLine, request_line, valid_target, ObserverChild, ObserverHooks, ObserverSpawn, Output, RiotWindowObserver, Target, FOLLOW_FAILED, KILL_DELAY_MS, PANEL_POINT, STALE_CHECK_MS};
+use eclipse::platform::windows::riot_window_observer::{read_line, BadLine, request_line, valid_target, ObserverChild, ObserverHooks, ObserverSpawn, Output, RiotWindowObserver, Target, FOLLOW_FAILED, FOLLOW_RESTARTING, HEALTHY_MS, KILL_DELAY_MS, PANEL_POINT, RESTART_DELAYS_MS, STALE_CHECK_MS};
 use serde_json::{json, Value};
 
 use super::ManualTimers;
@@ -27,8 +27,11 @@ impl Write for Input {
 struct Spawner {
     input: Input,
     output: Mutex<Option<Output>>,
+    outputs: Mutex<Vec<Output>>,
     killed: Arc<Mutex<bool>>,
+    kills: Arc<Mutex<usize>>,
     fail: bool,
+    failures: Mutex<usize>,
 }
 
 impl Spawner {
@@ -45,16 +48,33 @@ impl Spawner {
     fn written(&self) -> String {
         String::from_utf8(self.input.0.lock().unwrap().clone()).unwrap()
     }
+
+    fn spawned(&self) -> usize {
+        self.outputs.lock().unwrap().len()
+    }
+
+    fn old(&self, index: usize) -> Output {
+        self.outputs.lock().unwrap()[index].clone()
+    }
 }
 
 impl ObserverSpawn for Spawner {
     fn spawn(&self, output: Output) -> io::Result<ObserverChild> {
-        if self.fail {
+        let mut failures = self.failures.lock().unwrap();
+        if self.fail || *failures > 0 {
+            *failures = failures.saturating_sub(1);
             return Err(io::Error::other("synthetic spawn failure"));
         }
-        *self.output.lock().unwrap() = Some(output);
-        let killed = self.killed.clone();
-        Ok(ObserverChild { input: Box::new(self.input.clone()), kill: Box::new(move || *killed.lock().unwrap() = true) })
+        *self.output.lock().unwrap() = Some(output.clone());
+        self.outputs.lock().unwrap().push(output);
+        let (killed, kills) = (self.killed.clone(), self.kills.clone());
+        Ok(ObserverChild {
+            input: Box::new(self.input.clone()),
+            kill: Box::new(move || {
+                *killed.lock().unwrap() = true;
+                *kills.lock().unwrap() += 1;
+            }),
+        })
     }
 }
 
@@ -64,6 +84,7 @@ struct Setup {
     timers: Arc<ManualTimers>,
     states: Arc<Mutex<Vec<Option<Target>>>>,
     errors: Arc<Mutex<Vec<String>>>,
+    logs: Arc<Mutex<Vec<String>>>,
     time: Arc<Mutex<f64>>,
 }
 
@@ -72,23 +93,31 @@ fn setup(spawner: Spawner) -> Setup {
     let timers = ManualTimers::new();
     let states: Arc<Mutex<Vec<Option<Target>>>> = Arc::default();
     let errors: Arc<Mutex<Vec<String>>> = Arc::default();
+    let logs: Arc<Mutex<Vec<String>>> = Arc::default();
     let time = Arc::new(Mutex::new(0.0));
-    let (seen, failed, clock) = (states.clone(), errors.clone(), time.clone());
+    let (seen, failed, logged, clock) = (states.clone(), errors.clone(), logs.clone(), time.clone());
     let hooks = ObserverHooks {
         on_state: Box::new(move |state| seen.lock().unwrap().push(state)),
         on_error: Box::new(move |error| failed.lock().unwrap().push(error.to_string())),
+        log: Box::new(move |line| logged.lock().unwrap().push(line.to_string())),
         now: Box::new(move || *clock.lock().unwrap()),
     };
     let observer = RiotWindowObserver::new(spawner.clone(), 77, timers.clone(), hooks);
-    Setup { observer, spawner, timers, states, errors, time }
+    Setup { observer, spawner, timers, states, errors, logs, time }
 }
 
 fn target(id: &str) -> Target {
     Target { id: id.into(), x: -100, y: 10, width: 1000, height: 800, corner: None, minimized: false, dimmed: false, form_hidden: false }
 }
 
+impl Setup {
+    fn restart(&self, attempt: usize) {
+        self.timers.next(Some(RESTART_DELAYS_MS[attempt]));
+    }
+}
+
 #[test]
-fn the_observer_reads_fragmented_lines_fails_on_bad_metadata_hides_when_stale_and_ends_its_own_helper() {
+fn the_observer_reads_fragmented_lines_restarts_on_bad_metadata_hides_when_stale_and_ends_its_own_helper() {
     let setup = setup(Spawner::default());
     setup.observer.start("C:/Riot/RiotClientServices.exe", None);
     let message = json!({ "target": { "id": "123", "x": -100, "y": 10, "width": 1000, "height": 800 } }).to_string();
@@ -98,44 +127,136 @@ fn the_observer_reads_fragmented_lines_fails_on_bad_metadata_hides_when_stale_an
     assert_eq!(*setup.states.lock().unwrap(), [Some(target("123"))]);
     setup.spawner.send("{\"target\":{\"width\":-10}}\n");
     assert_eq!(setup.states.lock().unwrap().last().unwrap(), &None);
-    assert_eq!(*setup.errors.lock().unwrap(), [FOLLOW_FAILED]);
+    assert!(setup.errors.lock().unwrap().is_empty());
+    assert_eq!(*setup.logs.lock().unwrap(), [FOLLOW_RESTARTING]);
+    assert_eq!(*setup.spawner.kills.lock().unwrap(), 1);
+    setup.spawner.send("{\"target\":null}\n");
+    assert_eq!(setup.states.lock().unwrap().len(), 2);
+    setup.timers.take(|timer| timer.ms == STALE_CHECK_MS);
+    setup.restart(0);
+    assert_eq!(setup.spawner.spawned(), 2);
     setup.spawner.send("{\"target\":null}\n");
     assert_eq!(setup.states.lock().unwrap().len(), 3);
-    *setup.time.lock().unwrap() = 4000.0;
-    setup.timers.next(Some(STALE_CHECK_MS));
-    assert_eq!(setup.states.lock().unwrap().len(), 4);
-    assert_eq!(setup.states.lock().unwrap().last().unwrap(), &None);
-    assert!(setup.timers.pending_with(STALE_CHECK_MS));
-    setup.observer.stop();
-    assert!(!*setup.spawner.killed.lock().unwrap());
-    assert_eq!(setup.timers.delays(), [KILL_DELAY_MS]);
-    setup.timers.next(Some(KILL_DELAY_MS));
-    assert!(*setup.spawner.killed.lock().unwrap());
-    setup.spawner.close();
-    setup.spawner.send("{\"target\":null}\n");
-    assert_eq!(setup.errors.lock().unwrap().len(), 1);
-    assert_eq!(setup.states.lock().unwrap().len(), 4);
+    setup.observer.start("C:/Riot/RiotClientServices.exe", None);
+    assert_eq!(setup.spawner.spawned(), 2);
+    let stale = self::setup(Spawner::default());
+    stale.observer.start("C:/Riot/RiotClientServices.exe", None);
+    stale.spawner.send("{\"target\":null}\n");
+    *stale.time.lock().unwrap() = 4000.0;
+    stale.timers.next(Some(STALE_CHECK_MS));
+    assert_eq!(*stale.states.lock().unwrap(), [None, None]);
+    assert!(stale.timers.pending_with(STALE_CHECK_MS));
+    stale.observer.stop();
+    assert!(!*stale.spawner.killed.lock().unwrap());
+    assert_eq!(stale.timers.delays(), [KILL_DELAY_MS]);
+    stale.timers.next(Some(KILL_DELAY_MS));
+    assert!(*stale.spawner.killed.lock().unwrap());
+    stale.spawner.close();
+    stale.spawner.send("{\"target\":null}\n");
+    assert!(stale.errors.lock().unwrap().is_empty());
+    assert_eq!(stale.states.lock().unwrap().len(), 2);
 }
 
 #[test]
-fn a_helper_that_ends_overflows_or_cannot_start_reports_one_fixed_error_and_no_window() {
-    let ended = setup(Spawner::default());
-    ended.observer.start("C:/Riot/RiotClientServices.exe", None);
-    ended.spawner.close();
-    assert_eq!(*ended.states.lock().unwrap(), [None]);
-    assert_eq!(*ended.errors.lock().unwrap(), [FOLLOW_FAILED]);
-    let flooded = setup(Spawner::default());
-    flooded.observer.start("C:/Riot/RiotClientServices.exe", None);
-    flooded.spawner.send(&"x".repeat(20000));
-    assert_eq!(*flooded.errors.lock().unwrap(), [FOLLOW_FAILED]);
-    let missing = setup(Spawner { fail: true, ..Spawner::default() });
-    missing.observer.start("C:/Riot/RiotClientServices.exe", None);
-    assert_eq!(*missing.states.lock().unwrap(), [None]);
-    assert_eq!(*missing.errors.lock().unwrap(), [FOLLOW_FAILED]);
-    assert!(!missing.observer.command("minimize"));
+fn an_error_line_and_the_end_that_follows_count_as_one_failure() {
+    let setup = setup(Spawner::default());
+    setup.observer.start("C:/Riot/RiotClientServices.exe", None);
+    setup.spawner.send("{\"error\":\"observer-unavailable\"}\n");
+    setup.spawner.close();
+    assert_eq!(*setup.states.lock().unwrap(), [None]);
+    assert_eq!(*setup.logs.lock().unwrap(), [FOLLOW_RESTARTING]);
+    assert!(setup.errors.lock().unwrap().is_empty());
+    assert_eq!(setup.timers.delays(), [STALE_CHECK_MS, RESTART_DELAYS_MS[0]]);
+    setup.spawner.send("{\"target\":null}\n");
+    assert_eq!(*setup.states.lock().unwrap(), [None]);
+}
+
+#[test]
+fn a_helper_that_keeps_failing_is_restarted_a_few_times_and_reported_once() {
+    for (name, spawner, fail) in [("ended", Spawner::default(), 0), ("flooded", Spawner::default(), 1), ("missing", Spawner { fail: true, ..Spawner::default() }, 2)] {
+        let setup = setup(spawner);
+        setup.observer.start("C:/Riot/RiotClientServices.exe", None);
+        setup.timers.take(|timer| timer.ms == STALE_CHECK_MS);
+        for attempt in 0..=RESTART_DELAYS_MS.len() {
+            match fail {
+                0 => setup.spawner.close(),
+                1 => setup.spawner.send(&"x".repeat(20000)),
+                _ => {}
+            }
+            if attempt < RESTART_DELAYS_MS.len() {
+                assert!(setup.errors.lock().unwrap().is_empty(), "{name} {attempt}");
+                assert_eq!(setup.timers.delays(), [RESTART_DELAYS_MS[attempt]], "{name}");
+                setup.restart(attempt);
+            }
+        }
+        assert_eq!(*setup.errors.lock().unwrap(), [FOLLOW_FAILED], "{name}");
+        assert_eq!(setup.logs.lock().unwrap().len(), RESTART_DELAYS_MS.len(), "{name}");
+        assert_eq!(setup.timers.pending(), 0, "{name}");
+        assert!(setup.states.lock().unwrap().iter().all(Option::is_none), "{name}");
+        assert!(!setup.observer.command("minimize"), "{name}");
+        if fail != 2 {
+            setup.spawner.close();
+            for index in 0..setup.spawner.spawned() {
+                setup.spawner.old(index)(None);
+            }
+        }
+        assert_eq!(setup.errors.lock().unwrap().len(), 1, "{name}");
+    }
     for line in ["{\"error\":\"observer-unavailable\"}", "{}", "not json", "{\"target\":{\"id\":\"1\"}}"] {
         assert_eq!(read_line(line.as_bytes()), Err(BadLine), "{line}");
     }
+}
+
+#[test]
+fn a_restarted_helper_gets_the_same_request_and_follows_again_without_any_notice() {
+    let setup = setup(Spawner::default());
+    setup.observer.start("C:/Riot/RiotClientServices.exe", Some("4660"));
+    setup.timers.take(|timer| timer.ms == STALE_CHECK_MS);
+    let request = request_line(77, "C:/Riot/RiotClientServices.exe", Some("4660"));
+    setup.spawner.close();
+    setup.restart(0);
+    assert_eq!(setup.spawner.written(), format!("{request}{request}"));
+    let old = setup.spawner.old(0);
+    old(Some(b"{\"target\":null}\n"));
+    old(None);
+    assert_eq!(setup.timers.pending(), 0);
+    let message = json!({ "target": { "id": "123", "x": -100, "y": 10, "width": 1000, "height": 800 } }).to_string();
+    setup.spawner.send(&format!("{message}\n"));
+    assert_eq!(*setup.states.lock().unwrap(), [None, Some(target("123"))]);
+    assert!(setup.observer.command("minimize"));
+    assert!(setup.errors.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_failure_long_after_the_last_restart_starts_a_new_round_of_retries() {
+    let setup = setup(Spawner::default());
+    setup.observer.start("C:/Riot/RiotClientServices.exe", None);
+    setup.timers.take(|timer| timer.ms == STALE_CHECK_MS);
+    setup.spawner.close();
+    setup.restart(0);
+    *setup.time.lock().unwrap() = 1000.0;
+    setup.spawner.close();
+    setup.restart(1);
+    *setup.time.lock().unwrap() = 1000.0 + HEALTHY_MS - 1.0;
+    setup.spawner.close();
+    assert_eq!(setup.timers.delays(), [RESTART_DELAYS_MS[2]]);
+    setup.restart(2);
+    *setup.time.lock().unwrap() += HEALTHY_MS;
+    setup.spawner.close();
+    assert_eq!(setup.timers.delays(), [RESTART_DELAYS_MS[0]]);
+    assert!(setup.errors.lock().unwrap().is_empty());
+}
+
+#[test]
+fn stopping_while_a_restart_waits_cancels_it() {
+    let setup = setup(Spawner { failures: Mutex::new(1), ..Spawner::default() });
+    setup.observer.start("C:/Riot/RiotClientServices.exe", None);
+    assert_eq!(setup.spawner.spawned(), 0);
+    assert!(setup.timers.pending_with(RESTART_DELAYS_MS[0]));
+    setup.observer.stop();
+    assert_eq!(setup.timers.pending(), 0);
+    assert_eq!(setup.spawner.spawned(), 0);
+    assert!(setup.errors.lock().unwrap().is_empty());
 }
 
 #[test]

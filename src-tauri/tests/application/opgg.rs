@@ -147,6 +147,7 @@ fn without_a_riot_key_the_league_rank_comes_from_opgg_with_the_account_riot_id_a
     assert_eq!(refresh.fields["stats"]["lol"]["solo"]["lp"], 1056);
     assert!(refresh.errors.get("lol").is_none());
     assert_eq!(refresh.errors["tft"], "No Riot API key (Settings)");
+    assert!(refresh.read);
     assert!(http.gets.lock().unwrap().is_empty());
 }
 
@@ -175,6 +176,7 @@ fn a_rejected_riot_key_falls_back_to_opgg_and_a_busy_opgg_keeps_the_saved_rank()
     let refresh = busy.api_refresh(&saved);
     assert_eq!(refresh.fields["stats"]["lol"], saved["lol"]);
     assert_eq!(refresh.errors["lol"], OPGG_BUSY);
+    assert!(!refresh.read);
     let (missing, _, _) = with_answer(200, json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -32600, "message": "Summoner not found" } }));
     assert_eq!(missing.api_refresh(&saved).errors["lol"], "Riot ID Synthetic Name#BR1 not found on OP.GG (BR)");
     let (garbled, _, _) = with_answer(200, tool_answer("not the format"));

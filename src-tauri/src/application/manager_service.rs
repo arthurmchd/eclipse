@@ -11,6 +11,13 @@ pub const CARD_LAYOUTS: [&str; 2] = ["plates", "list"];
 pub const CARD_SORTS: [&str; 4] = ["manual", "rank", "name", "recent"];
 pub const MAX_BATCH: usize = 50;
 pub const DUPLICATE: &str = "This account is already in Eclipse";
+pub const ACCOUNT_BUSY: &str = "Wait for sign-in to finish before changing this account";
+pub const CHOOSE_GAME: &str = "Choose at least one game";
+pub const SUPPORTED_REGION: &str = "Select a supported region";
+pub const NEW_PASSWORD: &str = "Add a password for the new account";
+pub const BATCH_SIZE: &str = "Add between 1 and 50 accounts at a time";
+pub const ACCOUNT_NOT_FOUND: &str = "Account not found";
+pub const SUPPORTED_GAME: &str = "Select a supported game";
 use super::store::{account_riot_id, same_account, AccountInput, SettingsInput, Store, ACCOUNT_GAMES};
 use crate::riot::{same_riot_id, RiotId};
 
@@ -240,15 +247,15 @@ fn games(value: Option<&Value>) -> Result<Vec<String>, Failure> {
     let list = match value {
         None | Some(Value::Null) => return Ok(ACCOUNT_GAMES.iter().map(|game| game.to_string()).collect()),
         Some(Value::Array(list)) if !list.is_empty() && list.len() <= ACCOUNT_GAMES.len() => list,
-        _ => return Err(Failure::new("Choose at least one game", 400)),
+        _ => return Err(Failure::new(CHOOSE_GAME, 400)),
     };
     if list.iter().any(|game| !game.as_str().is_some_and(|game| ACCOUNT_GAMES.contains(&game))) {
-        return Err(Failure::new("Choose at least one game", 400));
+        return Err(Failure::new(CHOOSE_GAME, 400));
     }
     Ok(ACCOUNT_GAMES.iter().filter(|game| list.iter().any(|chosen| chosen.as_str() == Some(**game))).map(|game| game.to_string()).collect())
 }
 
-fn arity(method: &str) -> Option<(usize, usize)> {
+pub fn arity(method: &str) -> Option<(usize, usize)> {
     Some(match method {
         "init" | "operation" | "runningGames" | "cancelSignIn" | "installUpdate" => (0, 0),
         "events" | "refresh" => (0, 1),
@@ -276,10 +283,10 @@ impl ManagerService {
             .filter(|id| ID.get_or_init(|| Regex::new(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$").unwrap()).is_match(id))
             .ok_or_else(|| Failure::new("Invalid account identifier", 400))?;
         if self.store.lock().unwrap().get_account(id).is_none() {
-            return Err(Failure::new("Account not found", 404));
+            return Err(Failure::new(ACCOUNT_NOT_FOUND, 404));
         }
         if editable && self.ports.active_account_id().as_deref() == Some(id) {
-            return Err(Failure::new("Wait for sign-in to finish before changing this account", 409));
+            return Err(Failure::new(ACCOUNT_BUSY, 409));
         }
         Ok(id.to_string())
     }
@@ -316,7 +323,7 @@ impl ManagerService {
             "runningGames" => self.ports.running_games(),
             "signIn" => {
                 let id = self.account(first, false)?;
-                let game = args[1].as_str().filter(|game| GAMES.contains(game)).ok_or_else(|| Failure::new("Select a supported game", 400))?;
+                let game = args[1].as_str().filter(|game| GAMES.contains(game)).ok_or_else(|| Failure::new(SUPPORTED_GAME, 400))?;
                 self.ports.start_sign_in(&id, game)
             }
             "cancelSignIn" => Ok(self.ports.cancel_sign_in()),
@@ -348,7 +355,7 @@ impl ManagerService {
     }
 
     fn clean_account(&self, input: &Value, context: &Map<String, Value>, id: Option<String>) -> Result<AccountInput, Failure> {
-        let unsupported = || Failure::new("Select a supported region", 400);
+        let unsupported = || Failure::new(SUPPORTED_REGION, 400);
         let region = input
             .get("region")
             .and_then(Value::as_str)
@@ -381,7 +388,7 @@ impl ManagerService {
             },
         };
         if id.is_none() && clean.password.as_deref().unwrap_or_default().is_empty() {
-            return Err(Failure::new("Add a password for the new account", 400));
+            return Err(Failure::new(NEW_PASSWORD, 400));
         }
         Ok(clean)
     }
@@ -414,7 +421,7 @@ impl ManagerService {
             return Err(Failure::invalid());
         };
         if items.is_empty() || items.len() > MAX_BATCH {
-            return Err(Failure::new("Add between 1 and 50 accounts at a time", 400));
+            return Err(Failure::new(BATCH_SIZE, 400));
         }
         let context = self.ports.init_context();
         let mut clean = Vec::with_capacity(items.len());

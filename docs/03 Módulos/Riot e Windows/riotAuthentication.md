@@ -85,6 +85,8 @@ Fonte: enumeração `PlayerSessionStateType` lida (sem alterar nada) em `C:\Riot
 
 ## Invariantes e decisões
 
+- **O motivo que a Riot dá ganha do captcha (2026-12-16, [[ADR-058 Avisos só com certeza]]).** `normalize_state` lê `type: multifactor` e `type: error` antes do objeto `captcha`: uma resposta com 2FA e a configuração do hCaptcha juntas é 2FA, não `challenge`. Antes, o captcha ganhava e o 2FA virava o aviso vago.
+- **Estados bloqueantes da sessão em grupos (ADR-058).** `SESSION_GROUPS` separa os estados de `BLOCKING_SESSION_STATES` em `SessionGroup` (`terms`, `riot_id`, `region`, `verification`, `restricted`, `finish`); `session_group` e `ChallengeSource::session_group` dão o grupo de um `PlayerSession`. O [[signInFlow]] usa o grupo para escolher um texto próprio. Um estado fora dos grupos continua `challenge` sem nome.
 - **Motivo `security_check` só para CAPTCHA recusado (2026-11-19).** Depois do envio, um `challenge` com `captcha_not_allowed` volta como `attention("security_check")`; os outros `challenge` continuam `attention("challenge")`, que o [[signInFlow]] trata como estado sem nome, sem falar em verificação.
 - **Só valores fixos saem do módulo.** As respostas podem ter tokens, nomes de usuário, dados de desafio e mensagens de erro vindas do usuário. Nada disso passa adiante.
 - **Tela de verificação desconhecida vira `challenge`.** Ela não pode receber envio automático de senha. O cliente normal mostra a ação necessária.

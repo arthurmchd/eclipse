@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use eclipse::application::app_ports::{running_games_json, save_leaving_session, AppPorts, Leaving, KEPT_OWNER, KEPT_PREVIOUS, OPEN_FAILED, UNCONFIRMED, UPDATING};
 use eclipse::application::manager_service::ManagerPorts;
-use eclipse::application::rank_api::{regions_json, VAL_REGIONS};
+use eclipse::application::rank_api::{regions_json, Refresh, VAL_REGIONS};
 use eclipse::application::refresher::{RefreshHooks, Refresher};
 use eclipse::application::sign_in_service::{SignInObservers, SignInRunner, SignInService};
 use eclipse::riot::sign_in_flow::{Closed, SignInOutcome, SignInRequest};
@@ -23,7 +23,7 @@ fn ports(changed: Arc<Mutex<Vec<Value>>>, opened: Arc<Mutex<Vec<String>>>) -> (A
     let timers = ManualTimers::new();
     let sign_in = Arc::new(SignInService::new(FakeStore::new(vec![]), Arc::new(Refusing), timers.clone(), SignInObservers::default()));
     let (dir, store) = temporary_store();
-    let hooks = RefreshHooks { refresh_account: Box::new(|_, _| Map::new()), check_game: Box::new(|| true), publish: Box::new(|_, _| {}), now: Box::new(|| 0) };
+    let hooks = RefreshHooks { refresh_account: Box::new(|_, _| Refresh { fields: Map::new(), errors: Map::new(), read: false }), check_game: Box::new(|| true), publish: Box::new(|_, _| {}), now: Box::new(|| 0) };
     let refresher = Arc::new(Refresher::new(Arc::new(Mutex::new(store)), timers.clone(), hooks));
     let ports = AppPorts {
         sign_in,

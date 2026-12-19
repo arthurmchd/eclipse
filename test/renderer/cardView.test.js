@@ -254,7 +254,7 @@ test('unselected game icons are dark so they stand out on the white launch bar',
   const dark = 'filter: grayscale(1) brightness(.2); opacity: .85;';
   assert.ok(css.includes(`#games img { width: 30px; height: 30px; object-fit: contain; ${dark}`));
   assert.ok(css.includes(`#games button:not([aria-pressed=true]):not(:hover) img { ${dark} }`));
-  assert.ok(css.includes(`label.game-pick img { width: 18px; height: 18px; object-fit: contain; ${dark}`));
+  assert.ok(css.includes('.account-dialog label.game-pick img { width: 24px; height: 24px; object-fit: contain; filter: grayscale(1); opacity: .3;'));
   const html = fs.readFileSync(path.join(RENDERER_DIR, 'cards.html'), 'utf8');
   assert.match(html, /data-game="lol"[^>]*><img src="assets\/game-lol\.png"/);
   assert.ok(fs.existsSync(path.join(RENDERER_DIR, 'assets', 'game-lol.png')));
@@ -338,7 +338,7 @@ test('the game Play buttons drop the red glow that the plain Play button gets on
 test('the cards refuse a Riot ID without a tag, a repeated account and a sign-in while Eclipse updates', () => {
   const fs = require('node:fs');
   const js = fs.readFileSync(path.join(RENDERER_DIR, 'cards.js'), 'utf8');
-  assert.ok(js.includes("if (split < 1 || !riotId.slice(split + 1).trim()) throw new Error(t().riotIdInvalid);"));
+  assert.ok(js.includes("if (split < 1 || !riotId.slice(split + 1).trim()) { markInvalid(form, 'riotId'); throw new Error(t().riotIdInvalid); }"));
   assert.ok(js.includes('const twin = duplicateOf(state.accounts, input, previous);'));
   assert.ok(js.includes('if (duplicates.length) throw new Error(text.batchDuplicate(duplicates[0].line, duplicates[0].name));'));
   assert.ok(js.includes("const updating = () => state.update?.installing === true;"));
@@ -379,3 +379,82 @@ test('a cancel shows Cancelling at once and turns the button off until the sign-
   assert.equal(TEXT.pt.cancelling, 'Cancelando…');
   assert.equal(TEXT.en.cancelling, 'Cancelling…');
 });
+
+test('the attention bar shows the reason the sign-in gave and hides when nothing is pending', async () => {
+  const { attentionView } = await load('cardView.js');
+  const { TEXT } = await load('cardsText.js');
+  const twoFactor = { status: 'running', needsAttention: true, attentionReason: 'two_factor', text: 'A Riot pede seu código de 2FA. Digite-o na tela da Riot' };
+  assert.deepEqual(attentionView(twoFactor, TEXT.pt), { hidden: false, text: 'A Riot pede seu código de 2FA. Digite-o na tela da Riot' });
+  assert.deepEqual(attentionView({ ...twoFactor, text: '  ' }, TEXT.pt), { hidden: false, text: TEXT.pt.attention });
+  for (const operation of [null, undefined, { ...twoFactor, status: 'failed' }, { ...twoFactor, needsAttention: false }, { ...twoFactor, needsAttention: 'true' }]) {
+    assert.deepEqual(attentionView(operation, TEXT.en), { hidden: true, text: '' });
+  }
+  for (const text of [TEXT.pt, TEXT.en]) assert.equal(/verifica/i.test(text.attention), false, text.attention);
+});
+
+test('a failure from the account service is shown as the host gave it, or the generic text when it gave none', async () => {
+  const { failureText } = await load('cardView.js');
+  assert.equal(failureText('Espere o login terminar para mudar esta conta', 'Não foi possível salvar.'), 'Espere o login terminar para mudar esta conta');
+  for (const error of [undefined, null, '', '   ', new Error('The account view is closed'), { message: 'x' }, 42]) assert.equal(failureText(error, 'Genérico'), 'Genérico');
+});
+
+test('the cards notice line is only cleared by the user and every service failure goes through the host text', () => {
+  const fs = require('node:fs');
+  const js = fs.readFileSync(path.join(RENDERER_DIR, 'cards.js'), 'utf8');
+  const updated = js.split('\n').find((line) => line.startsWith('api.onAccountUpdated('));
+  assert.ok(updated);
+  assert.equal(updated.includes('notice('), false);
+  for (const line of js.split('\n').filter((item) => /^api\.on[A-Z]/.test(item))) assert.equal(line.includes('notice()'), false, line);
+  assert.ok(js.includes("const attention = attentionView(state.operation, text);"));
+  assert.equal(js.includes("$('#status-text').textContent = text.attention;"), false);
+  assert.equal(/catch \{ [^}]*Failed/.test(js), false);
+  assert.ok(js.includes("if (!result.ok && !result.cancelled && !result.unknown) notice(result.error || t().signInFailed);"));
+  assert.ok(js.includes("else if (!result) notice(failureText(failure, t().actionFailed));"));
+});
+
+test('the account dialog follows the Riot sign-in screen and keeps the fields the form logic reads', () => {
+  const fs = require('node:fs');
+  const html = fs.readFileSync(path.join(RENDERER_DIR, 'cards.html'), 'utf8');
+  const css = fs.readFileSync(path.join(RENDERER_DIR, 'cards.css'), 'utf8');
+  const js = fs.readFileSync(path.join(RENDERER_DIR, 'cards.js'), 'utf8');
+  const dialog = html.slice(html.indexOf('<dialog id="account-dialog"'), html.indexOf('</dialog>', html.indexOf('<dialog id="account-dialog"')));
+  for (const name of ['riotId', 'username', 'password', 'batch', 'region', 'gamesAll']) assert.match(dialog, new RegExp(`name="${name}"`), name);
+  assert.equal((dialog.match(/name="games" value=/g) || []).length, 5);
+  for (const id of ['account-title', 'use-seen', 'game-picks', 'add-mode', 'delete-account', 'reveal-password']) assert.match(dialog, new RegExp(`id="${id}"`), id);
+  assert.match(dialog, /<label class="riot-field single-field"><input name="riotId"[^>]*><span data-t="riotId">/);
+  assert.match(dialog, /<button type="submit" class="riot-submit" aria-label="Salvar conta" data-t-aria="saveAccount"/);
+  assert.match(dialog, /<button type="button" id="reveal-password" class="reveal" aria-pressed="false"/);
+  assert.ok(!dialog.includes('mode-tabs') && !dialog.includes('form-grid'));
+  assert.ok(css.includes('.account-dialog .riot-field:not(:focus-within) input:placeholder-shown + span { transform: translateY(15px); }'));
+  assert.ok(css.includes('.account-dialog .riot-field:focus-within { border-color: var(--riot-ink); background: #fff; }'));
+  assert.ok(css.includes('--riot-red: #d53235;') && css.includes('--riot-motion: .1s ease-out;'));
+  assert.ok(css.includes('width: 64px; height: 64px;') && css.includes('border-radius: 20px;'));
+  assert.ok(css.includes('.account-dialog .riot-secret.is-caps .caps { display: flex; }'));
+  assert.ok(html.indexOf('<p class="form-error"') < html.indexOf('<div class="riot-fields">'));
+  assert.ok(css.includes('.account-dialog .riot-submit:disabled {'));
+  assert.ok(css.includes('#add-mode button[aria-pressed=true] { display: none; }'));
+  assert.ok(js.includes("submit.disabled = submit.classList.contains('is-busy') || !form.checkValidity();"));
+  assert.ok(js.includes("$('#account-dialog').addEventListener('close', () => showPassword(false));"));
+  assert.ok(js.includes("form.elements.batch.required = batch;"));
+  assert.ok(js.includes('setGames(form, account ? gamesOf(account) : []);'));
+  assert.ok(!dialog.slice(dialog.indexOf('id="game-picks"')).includes(' checked'));
+  assert.ok(js.includes('return games.length ? games : ACCOUNT_GAMES.slice();'));
+});
+
+test('the toolbar, the view bar and the filter panel use the Riot label style on the dark page', () => {
+  const fs = require('node:fs');
+  const css = fs.readFileSync(path.join(RENDERER_DIR, 'cards.css'), 'utf8');
+  const html = fs.readFileSync(path.join(RENDERER_DIR, 'cards.html'), 'utf8');
+  const label = 'font-size: 10px; font-weight: 800; letter-spacing: .8px; text-transform: uppercase;';
+  const box = 'height: 34px; border: 2px solid rgba(255, 255, 255, .12); border-radius: 4px;';
+  const rule = (selector) => css.split('\n').find((line) => line.startsWith(`${selector} {`)) || '';
+  for (const selector of ['#filters', '.toolbar select', '.toolbar .search input']) assert.ok(rule(selector).includes(box), selector);
+  for (const selector of ['#filters', '.toolbar select', '.toolbar .add-account', '.filter-chip', '.refresh-info']) assert.ok(rule(selector).includes(label), selector);
+  assert.ok(rule('.toolbar .add-account').includes('border: 2px solid #d53235; border-radius: 4px; background: #d53235;'));
+  assert.ok(rule('.toolbar .add-account:hover::before').includes('opacity: .15;'));
+  assert.ok(rule('.filter-chip[aria-pressed=true], .filter-chip[aria-pressed=true]:hover').includes('border-color: #d53235;'));
+  assert.ok(!css.includes('border-radius: 20px; background: var(--accent)'));
+  assert.ok(!/\.toolbar[^{]*\{[^}]*border-radius: 20px/.test(css));
+  assert.match(html, /<select id="sort"[^>]*><\/select><svg class="chev"/);
+});
+

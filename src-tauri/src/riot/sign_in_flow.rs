@@ -1,11 +1,33 @@
-use super::riot_authentication::{AuthKind, AuthOutcome, AuthState, ChallengeSource, Credentials};
+use super::riot_authentication::{AuthKind, AuthOutcome, AuthState, ChallengeSource, Credentials, SessionGroup};
 use super::riot_state::{Look, RiotProbe, Services};
+use super::riot_client::FORM_NOT_READY_CODE;
 use super::{check, same_riot_id, AccountState, Cancel, Response, RiotError, RiotId, RiotResult};
 
 pub const AUTOMATIC_CHECK_GRACE_MS: u64 = 12_000;
-const TWO_FACTOR: &str = "Riot needs your 2FA code. Enter it in the Riot window";
-const SECURITY_CHECK: &str = "Riot needs a security check. Complete it in the Riot window";
-const UNFINISHED: &str = "Riot has not finished signing in. Check the Riot window in case it needs you";
+pub const AUTHORIZATION_TIMEOUT_MS: u64 = 180_000;
+pub const STILL_WAITING_MS: u64 = 35_000;
+pub const READ_TOLERANCE_MS: u64 = 10_000;
+pub const TWO_FACTOR: &str = "Riot needs your 2FA code. Enter it in the Riot window";
+pub const SECURITY_CHECK: &str = "Riot needs a security check. Complete it in the Riot window";
+pub const UNCONFIRMED: &str = "Riot has not confirmed the sign-in yet. If its window asks for something, finish it there";
+pub const STILL_WAITING: &str = "Still waiting for Riot to confirm the sign-in…";
+pub const ACCOUNT_TERMS: &str = "Riot needs you to accept its terms for this account. Accept them in the Riot window";
+pub const ACCOUNT_RIOT_ID: &str = "Riot needs you to confirm or choose the Riot ID of this account. Do it in the Riot window";
+pub const ACCOUNT_REGION: &str = "Riot needs you to choose the region of this account. Choose it in the Riot window";
+pub const ACCOUNT_VERIFICATION: &str = "Riot needs you to verify this account. Follow the steps in the Riot window";
+pub const ACCOUNT_RESTRICTED: &str = "Riot says this account has a restriction. See the details in the Riot window";
+pub const ACCOUNT_FINISH: &str = "Riot needs you to finish the sign-in in its window";
+pub const WRONG_PASSWORD: &str = "Wrong username or password";
+pub const TOO_MANY_ATTEMPTS: &str = "Too many attempts, wait a few minutes";
+pub const SIGN_IN_REFUSED: &str = "Riot refused the sign-in without saying why. Try again in a moment";
+pub const CLIENT_CLOSED: &str = "The Riot Client was closed during the sign-in";
+pub const NOT_RESPONDING: &str = "Riot stopped responding during the sign-in. Try again";
+pub const NOT_CONFIRMED: &str = "Riot did not confirm the sign-in within 3 minutes. Check the Riot window and try again";
+pub const TWO_FACTOR_TIMEOUT: &str = "Riot asked for the 2FA code and the sign-in was not finished within 3 minutes. Enter the code in the Riot window and try again";
+pub const SECURITY_CHECK_TIMEOUT: &str = "Riot asked for a security check and the sign-in was not finished within 3 minutes. Complete it in the Riot window and try again";
+pub const ACCOUNT_ACTION_TIMEOUT: &str = "Riot asked for an action on this account and the sign-in was not finished within 3 minutes. Finish it in the Riot window and try again";
+pub const GAME_NOT_OPENED: &str = "The game did not open within 3 minutes. Check the Riot window";
+pub const GAME_NOT_OPENED_AFTER_ACCEPT: &str = "The game did not open within 3 minutes after Riot accepted the request. Check the Riot window";
 pub const GAME_OPEN_TIMEOUT_MS: u64 = 180_000;
 pub const GAME_UPDATE_TIMEOUT_MS: u64 = 1_200_000;
 pub const RELAUNCH_INTERVAL_MS: u64 = 15_000;
@@ -19,6 +41,62 @@ pub const SLOW_GAME: &str = "The game is taking longer to open or is updating…
 pub const GAME_TERMS: &str = "Riot needs you to accept the game terms. Click Play in the Riot window to read and accept them";
 pub const LAUNCH_REFUSED: &str = "Riot refused to open the game. Check the Riot window";
 const TERMS_NOT_ACCEPTED: &str = "Accept the game terms in the Riot Client, then try Play again";
+pub const ATTENTION_REASONS: [&str; 6] = ["two_factor", "security_check", "account_action", "game_terms", "launch_refused", "unconfirmed"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Attention {
+    TwoFactor,
+    SecurityCheck,
+    AccountAction,
+    GameTerms,
+    LaunchRefused,
+    Unconfirmed,
+}
+
+impl Attention {
+    pub fn code(self) -> &'static str {
+        ATTENTION_REASONS[self as usize]
+    }
+
+    pub fn certain(self) -> bool {
+        self != Attention::Unconfirmed
+    }
+}
+
+pub fn account_action_text(group: SessionGroup) -> &'static str {
+    match group {
+        SessionGroup::Terms => ACCOUNT_TERMS,
+        SessionGroup::RiotId => ACCOUNT_RIOT_ID,
+        SessionGroup::Region => ACCOUNT_REGION,
+        SessionGroup::Verification => ACCOUNT_VERIFICATION,
+        SessionGroup::Restricted => ACCOUNT_RESTRICTED,
+        SessionGroup::Finish => ACCOUNT_FINISH,
+    }
+}
+
+fn kind_name(kind: AuthKind) -> &'static str {
+    match kind {
+        AuthKind::Authenticated => "authenticated",
+        AuthKind::Auth => "sign-in form",
+        AuthKind::Multifactor => "multifactor",
+        AuthKind::Challenge => "unconfirmed",
+        AuthKind::Error => "error",
+    }
+}
+
+fn describe_state(state: Option<AuthState>) -> String {
+    let Some(state) = state else {
+        return "no state".to_string();
+    };
+    let mut text = kind_name(state.kind).to_string();
+    if let Some(error) = state.error {
+        text.push_str(&format!(", {error}"));
+    }
+    if let Some(source) = state.source {
+        text.push_str(&format!(", {}", source.describe()));
+    }
+    text
+}
 
 fn starting_status(game: &str) -> &'static str {
     match game {
@@ -88,6 +166,7 @@ pub struct StatusDetails {
     pub native_client: bool,
     pub signed_in: bool,
     pub step: Step,
+    pub reason: Option<Attention>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -159,6 +238,10 @@ fn refused(launch: &LaunchAnswer) -> bool {
     launch.status >= 400 && launch.status != 423 && !outdated(launch)
 }
 
+fn accepted(launch: &LaunchAnswer) -> bool {
+    (200..300).contains(&launch.status)
+}
+
 fn terms_missing(launch: &LaunchAnswer) -> bool {
     launch.error_code.as_deref() == Some("eula_not_accepted")
 }
@@ -206,9 +289,10 @@ struct Flow<'a> {
     attention_text: String,
     native_form_used: bool,
     native_authentication_complete: bool,
-    native_attention_pending: bool,
+    pending_attention: Option<Attention>,
     native_attention_revealed: bool,
-    confirmed_step: bool,
+    current_step: Option<Attention>,
+    failing_since: Option<u64>,
     automatic_check_until: u64,
     restored_yaml: Option<String>,
     interface_open: bool,
@@ -246,20 +330,20 @@ impl<'a> Flow<'a> {
         self.status(text, StatusDetails { signed_in: true, step, ..StatusDetails::default() })
     }
 
-    fn attention(&mut self, text: &str) {
+    fn attention(&mut self, reason: Attention, text: &str) {
         self.manual_attention = true;
         if self.attention_text == text {
             return;
         }
         self.attention_text = text.to_string();
-        self.status(text, StatusDetails { needs_attention: true, native_client: self.native_form_used, signed_in: false, step: Step::SignIn });
+        self.status(text, StatusDetails { needs_attention: true, native_client: self.native_form_used, signed_in: false, step: Step::SignIn, reason: Some(reason) });
     }
 
     fn launch_refused(&mut self, launch: &LaunchAnswer) -> RiotResult<()> {
-        let text = if terms_missing(launch) { GAME_TERMS } else { LAUNCH_REFUSED };
+        let (reason, text) = if terms_missing(launch) { (Attention::GameTerms, GAME_TERMS) } else { (Attention::LaunchRefused, LAUNCH_REFUSED) };
         self.manual_attention = true;
         self.attention_text = text.to_string();
-        self.status(text, StatusDetails { needs_attention: true, native_client: false, signed_in: true, step: Step::Launch });
+        self.status(text, StatusDetails { needs_attention: true, native_client: false, signed_in: true, step: Step::Launch, reason: Some(reason) });
         if !self.interface_open {
             self.io.open_visible_interface(&self.exe, self.request.cancel, &self.quiet_log())?;
             self.interface_open = true;
@@ -268,13 +352,15 @@ impl<'a> Flow<'a> {
         self.io.reveal()
     }
 
-    fn authentication_attention(&mut self, text: &str, reveal_native: bool) -> RiotResult<()> {
-        self.attention(text);
+    fn authentication_attention(&mut self, reason: Attention, text: &str) -> RiotResult<()> {
+        self.attention(reason, text);
         if !self.native_form_used {
             return Ok(());
         }
-        self.native_attention_pending = true;
-        if reveal_native && !self.native_attention_revealed {
+        if reason.certain() {
+            self.pending_attention = Some(reason);
+        }
+        if !self.native_attention_revealed {
             self.io.reveal()?;
             self.native_attention_revealed = true;
         }
@@ -290,53 +376,108 @@ impl<'a> Flow<'a> {
         self.log(&format!("Riot reported an unfinished sign-in ({detail})"))
     }
 
-    fn auth_state(&mut self) -> RiotResult<Option<AuthState>> {
-        let state = self.io.read_authentication_state()?;
-        match state {
-            Some(current) if current.kind == AuthKind::Multifactor => {
-                self.confirmed_step = true;
-                self.authentication_attention(TWO_FACTOR, true)?;
+    fn read_state(&mut self) -> RiotResult<Option<Option<AuthState>>> {
+        match self.io.read_authentication_state() {
+            Ok(state) => {
+                self.failing_since = None;
+                Ok(Some(state))
             }
-            Some(current) if current.error == Some("captcha_not_allowed") || current.kind == AuthKind::Challenge => {
-                if self.io.now() < self.automatic_check_until {
-                    return Ok(state);
+            Err(error) if error.is_cancelled() => Err(error),
+            Err(_) => {
+                let now = self.io.now();
+                let since = match self.failing_since {
+                    Some(since) => since,
+                    None => {
+                        self.failing_since = Some(now);
+                        self.log("could not read the Riot sign-in state; trying again")?;
+                        now
+                    }
+                };
+                if self.io.running_games().is_ok_and(|games| !games.client) {
+                    self.log("the Riot Client closed during the sign-in")?;
+                    return Err(RiotError::new(CLIENT_CLOSED));
                 }
-                if current.error == Some("captcha_not_allowed") {
-                    self.confirmed_step = true;
-                    self.authentication_attention(SECURITY_CHECK, true)?;
-                } else {
-                    self.log_challenge(current.source)?;
-                    self.authentication_attention(UNFINISHED, true)?;
+                if now.saturating_sub(since) >= READ_TOLERANCE_MS {
+                    self.log("the Riot sign-in state stayed unreadable for 10 s")?;
+                    return Err(RiotError::new(NOT_RESPONDING));
                 }
+                Ok(None)
             }
-            Some(AuthState { error: Some(error), .. }) => {
-                return Err(RiotError::new(match error {
-                    "auth_failure" => "Wrong username or password".to_string(),
-                    "rate_limited" => "Too many attempts, wait a few minutes".to_string(),
-                    other => format!("Riot sign-in error: {other}"),
-                }));
+        }
+    }
+
+    fn classify(&mut self, state: Option<AuthState>) -> RiotResult<Option<AuthState>> {
+        self.current_step = None;
+        let Some(current) = state else {
+            return Ok(state);
+        };
+        if current.kind == AuthKind::Multifactor {
+            self.current_step = Some(Attention::TwoFactor);
+            self.authentication_attention(Attention::TwoFactor, TWO_FACTOR)?;
+            return Ok(state);
+        }
+        if current.kind == AuthKind::Challenge || current.error == Some("captcha_not_allowed") {
+            if self.io.now() < self.automatic_check_until {
+                return Ok(state);
             }
-            _ => {}
+            let (reason, text) = if current.error == Some("captcha_not_allowed") {
+                (Attention::SecurityCheck, SECURITY_CHECK)
+            } else {
+                self.log_challenge(current.source)?;
+                match current.source.and_then(ChallengeSource::session_group) {
+                    Some(group) => (Attention::AccountAction, account_action_text(group)),
+                    None => (Attention::Unconfirmed, UNCONFIRMED),
+                }
+            };
+            self.current_step = Some(reason).filter(|reason| reason.certain());
+            self.authentication_attention(reason, text)?;
+            return Ok(state);
+        }
+        if let Some(error) = current.error {
+            return Err(RiotError::new(match error {
+                "auth_failure" => WRONG_PASSWORD,
+                "rate_limited" => TOO_MANY_ATTEMPTS,
+                other => {
+                    self.log(&format!("sign-in refused by Riot with code {other}"))?;
+                    SIGN_IN_REFUSED
+                }
+            }));
         }
         Ok(state)
+    }
+
+    fn settled_state(&mut self) -> RiotResult<Option<AuthState>> {
+        let (io, cancel) = (self.io, self.request.cancel);
+        let read = wait(io, cancel, || self.read_state(), READ_TOLERANCE_MS * 2, 700)?;
+        let Some(state) = read else {
+            return Err(RiotError::new(NOT_RESPONDING));
+        };
+        self.classify(state)
     }
 
     fn await_authorization(&mut self, timeout_ms: u64) -> RiotResult<bool> {
         let (io, cancel) = (self.io, self.request.cancel);
         let began = io.now();
-        let mut stalled = false;
+        let mut waiting = false;
         let found = wait(
             io,
             cancel,
             || {
-                let state = self.auth_state()?;
-                let authorized = io.is_authorized()?;
+                let Some(read) = self.read_state()? else {
+                    return Ok(None);
+                };
+                let state = self.classify(read)?;
+                let authorized = match io.is_authorized() {
+                    Ok(authorized) => authorized,
+                    Err(error) if error.is_cancelled() => return Err(error),
+                    Err(_) => false,
+                };
                 if authorized && !is_human_step(state) {
                     return Ok(Some(()));
                 }
-                if !self.manual_attention && !stalled && io.now() - began > 35_000 {
-                    stalled = true;
-                    self.authentication_attention("Sign-in is taking longer. Check the Riot window in case it needs you", false)?;
+                if !self.manual_attention && !waiting && io.now() - began > STILL_WAITING_MS {
+                    waiting = true;
+                    self.status(STILL_WAITING, StatusDetails { native_client: self.native_form_used, step: Step::SignIn, ..StatusDetails::default() });
                 }
                 Ok(None)
             },
@@ -346,8 +487,17 @@ impl<'a> Flow<'a> {
         Ok(found.is_some())
     }
 
-    fn keep_session(&mut self) -> RiotResult<()> {
-        let (io, cancel) = (self.io, self.request.cancel);
+    fn timeout_text(&self) -> &'static str {
+        match self.current_step {
+            Some(Attention::TwoFactor) => TWO_FACTOR_TIMEOUT,
+            Some(Attention::SecurityCheck) => SECURITY_CHECK_TIMEOUT,
+            Some(Attention::AccountAction) => ACCOUNT_ACTION_TIMEOUT,
+            _ => NOT_CONFIRMED,
+        }
+    }
+
+    fn keep_session(&mut self, cancel: Option<&Cancel>) -> RiotResult<()> {
+        let io = self.io;
         let restored = self.restored_yaml.clone();
         self.result.session = if self.request.remember {
             wait(
@@ -373,10 +523,19 @@ impl<'a> Flow<'a> {
             "no remembered login was written"
         };
         self.log(line)?;
-        self.check()
+        check(cancel)
     }
 
-    fn leave_signed_in_account(&mut self) -> RiotResult<()> {
+    fn after_game_opened(&mut self) {
+        if self.keep_session(None).is_err() {
+            let _ = self.log("could not keep the session after the game opened");
+        }
+        if self.io.close_client_window().is_err() {
+            let _ = self.log("could not close the Riot Client window after the game opened");
+        }
+    }
+
+    fn close_riot(&mut self) -> RiotResult<()> {
         self.riot_hidden = true;
         let closed = self.io.close_everything(&self.quiet_log())?;
         self.check()?;
@@ -385,7 +544,27 @@ impl<'a> Flow<'a> {
         if let Some(yaml) = closed.yaml.as_deref().filter(|yaml| self.io.has_persisted_login(Some(yaml))) {
             self.io.write_settings_yaml(&self.io.strip_persisted_login(yaml))?;
         }
+        Ok(())
+    }
+
+    fn leave_signed_in_account(&mut self) -> RiotResult<()> {
+        self.close_riot()?;
         self.log("closed the other signed-in account without signing it out")
+    }
+
+    fn type_into_form(&mut self, typed: &TypeRequest) -> RiotResult<Vec<String>> {
+        let io = self.io;
+        match io.type_credentials(typed, self.request.cancel, &self.quiet_log()) {
+            Err(error) if error.code.as_deref() == Some(FORM_NOT_READY_CODE) => {
+                self.log("the Riot sign-in form was not ready; restarting the Riot Client once")?;
+                self.interface_open = false;
+                self.close_riot()?;
+                self.prepare_visible_login(false, false, Step::SignIn)?;
+                self.status("Signing in…", StatusDetails { native_client: true, step: Step::SignIn, ..StatusDetails::default() });
+                io.type_credentials(typed, self.request.cancel, &self.quiet_log())
+            }
+            other => other,
+        }
     }
 
     fn start_services(&mut self) -> RiotResult<()> {
@@ -473,6 +652,7 @@ impl<'a> Flow<'a> {
                         retried_at = io.now();
                         if !refused(&launch) {
                             requested_at = retried_at;
+                            terms = false;
                         }
                         self.check()?;
                     }
@@ -508,21 +688,24 @@ impl<'a> Flow<'a> {
                 }
                 pause(io, request.cancel, 1000)?;
             }
+            if !ready && accepted(&launch) && io.running_games().is_ok_and(|games| games.game(game)) {
+                self.log("the game process is running without a window Eclipse can see; treated as opened")?;
+                ready = true;
+            }
             if !ready && outdated(&launch) {
                 return Err(RiotError::new("The game update did not finish in time. Open Riot Client to check the update"));
             }
-            if !ready && terms {
+            if !ready && terms && terms_missing(&launch) {
                 return Err(RiotError::new(TERMS_NOT_ACCEPTED));
             }
-        }
-        if !ready {
-            return Err(RiotError::new("The game did not open. Open the Riot Client to check updates or the installation"));
+            if !ready {
+                return Err(RiotError::new(if accepted(&launch) { GAME_NOT_OPENED_AFTER_ACCEPT } else { GAME_NOT_OPENED }));
+            }
         }
         self.check()?;
         self.signed_in_status("Game opened", Step::Done);
-        self.keep_session()?;
-        io.close_client_window()?;
         self.result.game_started = true;
+        self.after_game_opened();
         Ok(())
     }
 
@@ -610,7 +793,7 @@ impl<'a> Flow<'a> {
                 self.native_form_used = true;
                 self.status("Signing in…", StatusDetails { native_client: true, step: Step::SignIn, ..StatusDetails::default() });
                 let typed = TypeRequest { username: account.username.clone(), password: account.password.clone(), remember: request.remember };
-                let lines = io.type_credentials(&typed, request.cancel, &self.quiet_log())?;
+                let lines = self.type_into_form(&typed)?;
                 self.automatic_check_until = io.now() + AUTOMATIC_CHECK_GRACE_MS;
                 let mut summary: Vec<&str> = lines.iter().map(String::as_str).find(|line| INPUT_METHODS.contains(line)).into_iter().collect();
                 summary.extend(lines.iter().map(String::as_str).filter(|line| UIA_MISSES.contains(line)));
@@ -620,36 +803,28 @@ impl<'a> Flow<'a> {
             } else {
                 self.log("sign-in requested through the Riot background service")?;
                 if direct.needs_attention {
-                    let text = match direct.reason {
-                        Some("multifactor") => TWO_FACTOR,
-                        Some("security_check") => SECURITY_CHECK,
-                        _ => UNFINISHED,
+                    let (reason, text) = match direct.reason {
+                        Some("multifactor") => (Attention::TwoFactor, TWO_FACTOR),
+                        Some("security_check") => (Attention::SecurityCheck, SECURITY_CHECK),
+                        _ => (Attention::Unconfirmed, UNCONFIRMED),
                     };
-                    self.confirmed_step = text != UNFINISHED;
-                    self.attention(text);
+                    self.current_step = Some(reason).filter(|reason| reason.certain());
+                    self.attention(reason, text);
                 }
             }
             self.check()?;
-            if !self.await_authorization(180_000)? {
-                return Err(RiotError::new(if self.native_attention_pending && self.confirmed_step {
-                    "Sign-in timed out waiting for your attention. Complete the pending step in Riot Client, then try Play again"
-                } else {
-                    "Sign-in timed out. Open the Riot Client to see what happened"
-                }));
+            if !self.await_authorization(AUTHORIZATION_TIMEOUT_MS)? {
+                return Err(RiotError::new(self.timeout_text()));
             }
         }
 
-        let state = self.auth_state()?;
-        if is_human_step(state) && !self.await_authorization(180_000)? {
-            return Err(RiotError::new(if self.confirmed_step {
-                "Riot security check timed out. Open the Riot Client to continue"
-            } else {
-                "Sign-in timed out. Open the Riot Client to see what happened"
-            }));
+        let state = self.settled_state()?;
+        if is_human_step(state) && !self.await_authorization(AUTHORIZATION_TIMEOUT_MS)? {
+            return Err(RiotError::new(self.timeout_text()));
         }
 
         self.native_authentication_complete = true;
-        self.native_attention_pending = false;
+        self.pending_attention = None;
         self.manual_attention = false;
         self.account_signed_in = true;
         self.signed_in_status("Signed in. Preparing the game…", Step::Verify);
@@ -662,7 +837,7 @@ impl<'a> Flow<'a> {
         }
         if request.game == "riot" {
             self.check()?;
-            self.keep_session()?;
+            self.keep_session(request.cancel)?;
             if !self.interface_open {
                 io.open_visible_interface(&self.exe, request.cancel, &self.quiet_log())?;
                 self.riot_hidden = false;
@@ -677,12 +852,21 @@ impl<'a> Flow<'a> {
 
     fn recover(&mut self, error: &mut RiotError) {
         let cancelled = self.request.cancel.is_some_and(Cancel::is_cancelled);
-        if self.native_form_used && !self.native_authentication_complete && !self.native_attention_pending && !cancelled && self.auth_state().is_err() {
-            let _ = self.log("could not recover the native sign-in verification window");
+        if self.native_form_used && !self.native_authentication_complete && !cancelled {
+            match self.io.read_authentication_state() {
+                Ok(state) => {
+                    let _ = self.log(&format!("sign-in state after the failure: {}", describe_state(state)));
+                }
+                Err(read) if !read.is_cancelled() && read.message != error.message => {
+                    let _ = self.log("could not read the Riot sign-in state after the failure");
+                }
+                Err(_) => {}
+            }
         }
-        if self.native_attention_pending && !cancelled {
+        if let Some(reason) = self.pending_attention.filter(|_| !cancelled) {
             error.needs_attention = true;
             error.native_client = true;
+            error.attention = Some(reason.code());
         }
         error.session_rejected = self.result.session_rejected;
     }
@@ -741,7 +925,7 @@ pub fn sign_in(io: &dyn SignInIo, request: &SignInRequest) -> RiotResult<SignInO
     if !GAMES.contains(&request.game.as_str()) {
         return Err(RiotError::new("Select a supported game"));
     }
-    let exe = io.detect_client_path(&request.client_path).ok_or_else(|| RiotError::new("Riot Client not found. Set its path in Settings"))?;
+    let exe = io.detect_client_path(&request.client_path).ok_or_else(|| RiotError::new(super::riot_client::CLIENT_NOT_FOUND))?;
     let mut flow = Flow {
         io,
         request,
@@ -751,9 +935,10 @@ pub fn sign_in(io: &dyn SignInIo, request: &SignInRequest) -> RiotResult<SignInO
         attention_text: String::new(),
         native_form_used: false,
         native_authentication_complete: false,
-        native_attention_pending: false,
+        pending_attention: None,
         native_attention_revealed: false,
-        confirmed_step: false,
+        current_step: None,
+        failing_since: None,
         automatic_check_until: 0,
         restored_yaml: None,
         interface_open: false,

@@ -22,10 +22,10 @@ use super::riot_interface::{wait_for, InterfaceOpener, SHOW_INTERFACE};
 use super::riot_process::launch_client;
 use super::riot_state::{Look, RiotProbe};
 use super::riot_transport::{ClientPath, RiotTransport, DEFAULT_MAX_BYTES};
-use super::riot_version::{newer_riot_message, version_line, RiotVersion};
+use super::riot_version::{newer_riot_note, version_line, RiotVersion};
 use super::sign_in_flow::{sign_in, Closed, LaunchAnswer, SignInIo, SignInOutcome, SignInRequest, TypeRequest};
 use super::{check, AccountState, Cancel, LocalApi, Response, RiotError, RiotId, RiotResult, RunningGames, DEFAULT_TIMEOUT_MS};
-use crate::platform::windows::login_form::{FillFailure, FillReport, LoginForm, NativeLoginForm};
+use crate::platform::windows::login_form::{form_check_line, FillFailure, FillReport, LoginForm, NativeLoginForm};
 use crate::platform::windows::win32::{file_version, process_names};
 use crate::platform::windows::window_controller::{WindowController, CREATE_NO_WINDOW};
 use crate::platform::windows::window_guard::NativeWindows;
@@ -469,7 +469,7 @@ pub trait StartIo: RiotProbe {
 }
 
 pub fn start_client(io: &dyn StartIo, client_path: &str) -> RiotResult<bool> {
-    let exe = io.detect_client_path(client_path).ok_or_else(|| RiotError::new("Riot Client not found. Set its path in Settings"))?;
+    let exe = io.detect_client_path(client_path).ok_or_else(|| RiotError::new(CLIENT_NOT_FOUND))?;
     if io.running_games()?.client {
         return Ok(false);
     }
@@ -535,17 +535,32 @@ pub fn report_lines(report: FillReport) -> Vec<String> {
     lines
 }
 
+pub const CLIENT_NOT_FOUND: &str = "Riot Client not found. Install the Riot Client and open Eclipse again";
+pub const WINDOW_NOT_FOUND: &str = "The Riot window did not appear within 1 minute. Open the Riot Client and sign in there";
+pub const FORM_NOT_READY_CODE: &str = "form-not-ready";
+pub const FORM_NOT_READY: &str = "The Riot sign-in screen was not ready within 1 minute. Finish the sign-in in the Riot window";
+pub const CHECK_SAVED_CREDENTIALS: &str = "Check the username and password saved in this account";
+pub const TYPING_FAILED: &str = "Eclipse could not type in the Riot sign-in form because its window closed or changed. Try again";
+pub const FILLING_FAILED: &str = "Filling in the sign-in failed. Try again";
+
 pub fn fill_error(failure: FillFailure) -> RiotError {
     match failure {
         FillFailure::Cancelled => RiotError::cancelled(),
-        FillFailure::WindowNotFound => RiotError::new("The Riot Client window did not open"),
-        FillFailure::FormNotReady => RiotError::new("The Riot Client sign-in screen did not load. Finish signing in there"),
-        other => RiotError::new(format!("Riot Client sign-in form failed: {}", other.code())),
+        FillFailure::WindowNotFound => RiotError::new(WINDOW_NOT_FOUND),
+        FillFailure::FormNotReady => RiotError::with_code(FORM_NOT_READY, FORM_NOT_READY_CODE),
+        FillFailure::InvalidCredentials => RiotError::new(CHECK_SAVED_CREDENTIALS),
+        FillFailure::InputFailed => RiotError::new(TYPING_FAILED),
+        FillFailure::Failed => RiotError::new(FILLING_FAILED),
     }
 }
 
-pub fn fill_error_for(failure: FillFailure, version: Option<RiotVersion>) -> RiotError {
-    newer_riot_message(version, failure).map(RiotError::new).unwrap_or_else(|| fill_error(failure))
+pub fn fill_failure_lines(failure: FillFailure, version: Option<RiotVersion>) -> Vec<String> {
+    if failure == FillFailure::Cancelled {
+        return Vec::new();
+    }
+    let mut lines = vec![format!("sign-in form failed: {}", failure.code())];
+    lines.extend(newer_riot_note(version, failure));
+    lines
 }
 
 pub fn skip_stay_signed_in_notice(api: &dyn LocalApi, log: &dyn Fn(&str)) {
@@ -559,7 +574,17 @@ pub fn skip_stay_signed_in_notice(api: &dyn LocalApi, log: &dyn Fn(&str)) {
 pub fn fill_login_form(form: &dyn LoginForm, request: &TypeRequest, version: Option<RiotVersion>, cancel: Option<&Cancel>, log: &dyn Fn(&str)) -> RiotResult<Vec<String>> {
     check(cancel)?;
     log(&version_line(version));
-    form.fill(&request.username, &request.password, request.remember, cancel).map(report_lines).map_err(|failure| fill_error_for(failure, version))
+    form.fill(&request.username, &request.password, request.remember, cancel).map(report_lines).map_err(|failure| {
+        for line in fill_failure_lines(failure, version) {
+            log(&line);
+        }
+        if failure == FillFailure::FormNotReady {
+            if let Some(check) = form.check() {
+                log(&form_check_line(check));
+            }
+        }
+        fill_error(failure)
+    })
 }
 
 fn sleep_ms(ms: u64) {
@@ -652,7 +677,7 @@ impl RiotClient {
     }
 
     pub fn open_client(&self, client_path: &str) -> RiotResult<()> {
-        let exe = detect_client_path(client_path).ok_or_else(|| RiotError::new("Riot Client not found. Set its path in Settings"))?;
+        let exe = detect_client_path(client_path).ok_or_else(|| RiotError::new(CLIENT_NOT_FOUND))?;
         self.select_path(&exe);
         self.windows.reveal()?;
         if !running_games()?.client_window {

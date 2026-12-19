@@ -11,19 +11,20 @@ use tauri::http::{header, Response, StatusCode};
 use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, State, Webview};
-use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_ICONINFORMATION, MB_OK};
 
 use eclipse::application::app_ports::{save_leaving_session, AppPorts, Leaving};
-use eclipse::application::language::{localize, main_text, normalize_language};
+use eclipse::application::language::{localize, main_text, normalize_language, saved_language};
 use eclipse::application::manager_service::{ManagerEvents, ManagerService};
-use eclipse::application::notices::{error_notice, operation_notice, status_notice, Notice, Notifier, APP_NAME};
+use eclipse::application::notices::{error_notice, open_failure_dialog, AttentionNotices, DialogKind, Notice, Notifier, APP_NAME, OPENING_BLOCKED};
 use eclipse::application::rank_api::RankApi;
+use eclipse::application::companions::Companions;
 use eclipse::application::rank_watcher::{RankHooks, RankWatcher, POLL_MS, RESAVE_MS};
 use eclipse::application::refresher::{RefreshHooks, Refresher};
 use eclipse::application::riot_wakeup::{RiotWakeup, WakeupTiming};
 use eclipse::application::session_keeper::{KeeperHooks, KeeperTiming, SessionKeeper};
 use eclipse::application::sign_in_service::{SignInObservers, SignInService};
-use eclipse::application::store::{client_path, ServiceStore, Store};
+use eclipse::application::store::{client_path, ServiceStore, Store, DATA_FILE};
 use eclipse::application::timers::ThreadTimers;
 use eclipse::application::updates::{checks_enabled, InstallOutcome, UpdateHooks, Updates, UPDATE_CHECKS};
 use eclipse::integration::app_updater::AppUpdater;
@@ -45,9 +46,8 @@ use eclipse::platform::windows::window_controller::CREATE_NO_WINDOW;
 use eclipse::riot::riot_client::{detect_client_path, running_games, RiotClient};
 use eclipse::riot::{Cancel, RiotId};
 
-const OPENING_BLOCKED: &str = "The game is opening. Wait or cancel from the tray.";
 const NO_CLIENT: &str = "Riot Client not found. Install the official client before starting Eclipse.";
-const NO_DATA: &str = "Eclipse could not find its data folder.";
+const NO_DATA: &str = "Eclipse could not open its data folder.";
 const NO_DEVELOPMENT_DATA: &str = "Set ECLIPSE_DATA_DIR to an absolute folder to run Eclipse from the project.";
 
 struct Eclipse {
@@ -70,10 +70,23 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
-fn alert(title: &str, text: &str) {
+fn show_dialog(title: &str, text: &str, kind: DialogKind) {
+    let icon = match kind {
+        DialogKind::Information => MB_ICONINFORMATION,
+        DialogKind::Error => MB_ICONERROR,
+    };
     unsafe {
-        MessageBoxW(std::ptr::null_mut(), wide(text).as_ptr(), wide(title).as_ptr(), MB_OK | MB_ICONERROR);
+        MessageBoxW(std::ptr::null_mut(), wide(text).as_ptr(), wide(title).as_ptr(), MB_OK | icon);
     }
+}
+
+fn alert(title: &str, text: &str) {
+    show_dialog(title, text, DialogKind::Error);
+}
+
+fn startup_language() -> &'static str {
+    let saved = data_dir().and_then(|dir| fs::read_to_string(dir.join(DATA_FILE)).ok());
+    saved.as_deref().map(saved_language).unwrap_or_else(|| normalize_language(None))
 }
 
 fn open_link(url: &str) -> Result<(), String> {
@@ -107,9 +120,8 @@ impl Eclipse {
             }
             Err(reason) => {
                 self.log(&reason);
-                let language = Some(self.language());
-                let text = main_text(language);
-                alert(APP_NAME, &format!("{}\n\n{}\n\n{}", text.open_failed, localize(&reason, language), text.open_failed_detail));
+                let dialog = open_failure_dialog(&reason, Some(self.language()));
+                show_dialog(APP_NAME, &dialog.text, dialog.kind);
             }
         }
     }
@@ -191,7 +203,8 @@ async fn manager(webview: Webview, eclipse: State<'_, Arc<Eclipse>>, method: Str
     let label = webview.label().to_string();
     let url = webview.url().ok().map(|url| url.to_string());
     let host = eclipse.host.clone();
-    tauri::async_runtime::spawn_blocking(move || host.invoke(&Caller { label: &label, url: url.as_deref() }, &method, &args)).await.unwrap_or_else(|_| Err(FAILED.into()))
+    let failed = localize(FAILED, Some(eclipse.language()));
+    tauri::async_runtime::spawn_blocking(move || host.invoke(&Caller { label: &label, url: url.as_deref() }, &method, &args)).await.unwrap_or_else(|_| Err(failed))
 }
 
 #[tauri::command]
@@ -256,21 +269,22 @@ fn start(app: &AppHandle) -> Result<(), String> {
         let app = app.clone();
         Arc::new(move || open_accounts_when_ready(&app))
     }));
+    let attention_notices = Arc::new(AttentionNotices::default());
     let observers = SignInObservers {
         status: Box::new({
-            let (publish, notifier, language) = (publish.clone(), notifier.clone(), language.clone());
+            let (publish, notifier, language, notices) = (publish.clone(), notifier.clone(), language.clone(), attention_notices.clone());
             move |payload| {
                 publish("sign-in-status", payload);
-                if let Some(notice) = status_notice(payload, Some(language())) {
+                if let Some(notice) = notices.status(payload, Some(language())) {
                     notifier.show(&notice);
                 }
             }
         }),
         operation_updated: Box::new({
-            let (publish, overlay, keeper, notifier, language) = (publish.clone(), overlay.clone(), keeper_slot.clone(), notifier.clone(), language.clone());
+            let (publish, overlay, keeper, notifier, language, notices) = (publish.clone(), overlay.clone(), keeper_slot.clone(), notifier.clone(), language.clone(), attention_notices.clone());
             move |operation| {
                 publish("sign-in-operation", operation);
-                if let Some(notice) = operation_notice(operation, Some(language())) {
+                if let Some(notice) = notices.operation(operation, Some(language())) {
                     notifier.show(&notice);
                 }
                 if let Some(overlay) = overlay.get() {
@@ -314,7 +328,7 @@ fn start(app: &AppHandle) -> Result<(), String> {
         store.clone(),
         timers.clone(),
         RefreshHooks {
-            refresh_account: Box::new(move |account, keys| api.refresh_account(account, keys).fields),
+            refresh_account: Box::new(move |account, keys| api.refresh_account(account, keys)),
             check_game: Box::new({
                 let watcher = watcher_slot.clone();
                 move || watcher.get().is_some_and(|watcher| watcher.check())
@@ -427,6 +441,7 @@ fn start(app: &AppHandle) -> Result<(), String> {
             let overlay = overlay.clone();
             move |action| overlay.get().is_some_and(|overlay| overlay.window_action(action))
         }),
+        Box::new(language.clone()),
     ));
     let keeper = Arc::new(SessionKeeper::new(
         riot.clone(),
@@ -469,6 +484,10 @@ fn start(app: &AppHandle) -> Result<(), String> {
                 move |riot_id| *seen.lock().unwrap() = Some(riot_id.clone())
             }),
             now: Box::new(|| chrono::Utc::now().timestamp_millis()),
+            companion_icon: Box::new({
+                let companions = Companions::live();
+                move |id| companions.icon(id)
+            }),
         },
         POLL_MS,
         RESAVE_MS,
@@ -507,6 +526,10 @@ fn start(app: &AppHandle) -> Result<(), String> {
                     log(message);
                     notifier.show(&error_notice(message, Some(language())));
                 }
+            }),
+            log: Box::new({
+                let log = sign_in_log.clone();
+                move |line| log(line)
             }),
             now: Box::new(|| chrono::Utc::now().timestamp_millis() as f64),
         },
@@ -578,7 +601,7 @@ fn start(app: &AppHandle) -> Result<(), String> {
 
 fn main() {
     if user_data_dir().is_some_and(|dir| electron_running(&dir)) {
-        alert(APP_NAME, main_text(None).old_eclipse_open);
+        alert(APP_NAME, main_text(Some(startup_language())).old_eclipse_open);
         return;
     }
     tauri::Builder::default()
@@ -588,7 +611,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![manager, overlay_toggle])
         .setup(|app| {
             if let Err(reason) = start(app.handle()) {
-                alert(APP_NAME, &localize(&reason, None));
+                alert(APP_NAME, &localize(&reason, Some(startup_language())));
                 app.handle().exit(1);
             }
             Ok(())

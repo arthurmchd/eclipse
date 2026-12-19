@@ -1,4 +1,5 @@
 pub mod app_ports;
+pub mod companions;
 pub mod language;
 pub mod manager_service;
 pub mod notices;

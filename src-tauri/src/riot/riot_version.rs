@@ -1,7 +1,6 @@
 use crate::platform::windows::login_form::FillFailure;
 
 pub const LAST_TESTED_MAJOR: u32 = 143;
-pub const NEWER_RIOT: &str = "Eclipse does not recognize this newer Riot Client yet. Finish signing in there and check for an Eclipse update. Riot Client ";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RiotVersion(pub [u32; 4]);
@@ -33,6 +32,6 @@ pub fn layout_failure(failure: FillFailure) -> bool {
     matches!(failure, FillFailure::FormNotReady | FillFailure::InputFailed | FillFailure::Failed)
 }
 
-pub fn newer_riot_message(version: Option<RiotVersion>, failure: FillFailure) -> Option<String> {
-    version.filter(|version| version.newer_than_tested() && layout_failure(failure)).map(|version| format!("{NEWER_RIOT}{}", version.major()))
+pub fn newer_riot_note(version: Option<RiotVersion>, failure: FillFailure) -> Option<String> {
+    version.filter(|version| version.newer_than_tested() && layout_failure(failure)).map(|version| format!("the form failed on Riot Client {}, newer than the last tested ({LAST_TESTED_MAJOR})", version.major()))
 }

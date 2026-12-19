@@ -9,6 +9,9 @@ use crate::application::timers::Timers;
 pub const COMMANDS: [&str; 2] = ["minimize", "close"];
 pub const PANEL_POINT: (f64, f64) = (0.026, 0.5);
 pub const FOLLOW_FAILED: &str = "Could not follow the Riot window. Restart Eclipse.";
+pub const FOLLOW_RESTARTING: &str = "riot window: the helper stopped, starting it again";
+pub const RESTART_DELAYS_MS: [u64; 3] = [2000, 10000, 30000];
+pub const HEALTHY_MS: f64 = 60000.0;
 pub const STALE_MS: f64 = 3000.0;
 pub const STALE_CHECK_MS: u64 = 1000;
 pub const KILL_DELAY_MS: u64 = 1000;
@@ -93,6 +96,7 @@ pub trait ObserverSpawn: Send + Sync {
 pub struct ObserverHooks {
     pub on_state: Box<dyn Fn(Option<Target>) + Send + Sync>,
     pub on_error: Box<dyn Fn(&str) + Send + Sync>,
+    pub log: Box<dyn Fn(&str) + Send + Sync>,
     pub now: Box<dyn Fn() -> f64 + Send + Sync>,
 }
 
@@ -100,11 +104,17 @@ pub struct ObserverHooks {
 struct State {
     disposed: bool,
     started: bool,
+    request: Option<(String, Option<String>)>,
+    generation: u64,
+    broken: bool,
+    attempts: usize,
+    launched: f64,
     input: Option<Box<dyn Write + Send>>,
     kill: Option<Box<dyn FnOnce() + Send>>,
     partial: Vec<u8>,
     last: f64,
     timer: Option<u64>,
+    restart: Option<u64>,
 }
 
 struct Inner {
@@ -121,23 +131,95 @@ enum Event {
 }
 
 impl Inner {
-    fn emit(&self, events: Vec<Event>) {
+    fn emit(self: &Arc<Self>, events: Vec<Event>) {
         for event in events {
             match event {
                 Event::State(target) => (self.hooks.on_state)(target),
                 Event::Failed => {
-                    (self.hooks.on_state)(None);
-                    (self.hooks.on_error)(FOLLOW_FAILED);
+                    self.fail();
+                    return;
                 }
             }
         }
     }
 
-    fn output(&self, chunk: Option<&[u8]>) {
+    fn fail(self: &Arc<Self>) {
+        let (input, kill, retry) = {
+            let mut state = self.state.lock().unwrap();
+            if state.disposed || state.broken {
+                return;
+            }
+            state.broken = true;
+            state.partial.clear();
+            if (self.hooks.now)() - state.launched >= HEALTHY_MS {
+                state.attempts = 0;
+            }
+            let delay = RESTART_DELAYS_MS.get(state.attempts).copied();
+            state.attempts += 1;
+            if let Some(delay) = delay {
+                let weak = Arc::downgrade(self);
+                state.restart = Some(self.timers.later(delay, Box::new(move || {
+                    if let Some(inner) = weak.upgrade() {
+                        inner.launch();
+                    }
+                })));
+            }
+            (state.input.take(), state.kill.take(), delay.is_some())
+        };
+        drop(input);
+        if let Some(kill) = kill {
+            kill();
+        }
+        (self.hooks.on_state)(None);
+        if retry {
+            (self.hooks.log)(FOLLOW_RESTARTING);
+        } else {
+            (self.hooks.on_error)(FOLLOW_FAILED);
+        }
+    }
+
+    fn launch(self: &Arc<Self>) {
+        let (generation, request) = {
+            let mut state = self.state.lock().unwrap();
+            state.restart = None;
+            let Some(request) = state.request.clone().filter(|_| !state.disposed) else {
+                return;
+            };
+            state.generation += 1;
+            state.broken = false;
+            state.launched = (self.hooks.now)();
+            state.partial.clear();
+            (state.generation, request)
+        };
+        let weak: Weak<Inner> = Arc::downgrade(self);
+        let output: Output = Arc::new(move |chunk| {
+            if let Some(inner) = weak.upgrade() {
+                inner.output(generation, chunk);
+            }
+        });
+        match self.spawner.spawn(output) {
+            Ok(mut child) => {
+                let _ = child.input.write_all(request_line(self.owner_pid, &request.0, request.1.as_deref()).as_bytes());
+                let _ = child.input.flush();
+                let mut state = self.state.lock().unwrap();
+                if state.disposed || state.broken || state.generation != generation {
+                    drop(state);
+                    drop(child.input);
+                    (child.kill)();
+                    return;
+                }
+                state.input = Some(child.input);
+                state.kill = Some(child.kill);
+            }
+            Err(_) => self.fail(),
+        }
+    }
+
+    fn output(self: &Arc<Self>, generation: u64, chunk: Option<&[u8]>) {
         let mut events = Vec::new();
         {
             let mut state = self.state.lock().unwrap();
-            if state.disposed {
+            if state.disposed || state.broken || state.generation != generation {
                 return;
             }
             match chunk {
@@ -159,7 +241,10 @@ impl Inner {
                                     state.last = (self.hooks.now)();
                                     events.push(Event::State(target));
                                 }
-                                Err(BadLine) => events.push(Event::Failed),
+                                Err(BadLine) => {
+                                    events.push(Event::Failed);
+                                    break;
+                                }
                             }
                         }
                     }
@@ -210,30 +295,10 @@ impl RiotWindowObserver {
                 return;
             }
             state.started = true;
+            state.request = Some((client_path.to_string(), overlay_window.map(str::to_string)));
             state.last = (self.inner.hooks.now)();
         }
-        let weak: Weak<Inner> = Arc::downgrade(&self.inner);
-        let output: Output = Arc::new(move |chunk| {
-            if let Some(inner) = weak.upgrade() {
-                inner.output(chunk);
-            }
-        });
-        match self.inner.spawner.spawn(output) {
-            Ok(mut child) => {
-                let _ = child.input.write_all(request_line(self.inner.owner_pid, client_path, overlay_window).as_bytes());
-                let _ = child.input.flush();
-                let mut state = self.inner.state.lock().unwrap();
-                if state.disposed {
-                    drop(state);
-                    drop(child.input);
-                    (child.kill)();
-                    return;
-                }
-                state.input = Some(child.input);
-                state.kill = Some(child.kill);
-            }
-            Err(_) => self.inner.emit(vec![Event::Failed]),
-        }
+        self.inner.launch();
         self.inner.schedule();
     }
 
@@ -252,12 +317,12 @@ impl RiotWindowObserver {
     }
 
     pub fn stop(&self) {
-        let (timer, input, kill) = {
+        let (timers, input, kill) = {
             let mut state = self.inner.state.lock().unwrap();
             state.disposed = true;
-            (state.timer.take(), state.input.take(), state.kill.take())
+            (state.timer.take().into_iter().chain(state.restart.take()).collect::<Vec<_>>(), state.input.take(), state.kill.take())
         };
-        if let Some(id) = timer {
+        for id in timers {
             self.inner.timers.cancel(id);
         }
         drop(input);

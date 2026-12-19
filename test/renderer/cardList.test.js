@@ -37,17 +37,18 @@ test('the game tab hides accounts saved for the other game only', async () => {
   assert.deepEqual(gamesOf({ games: [] }), all);
 });
 
-test('picking games starts from one game, adds and removes games and never ends empty', async () => {
+test('picking games starts from one game, adds and removes games and can go back to none, which means every game', async () => {
   const { toggleGame } = await load('cardList.js');
   const all = ['lol', 'val', 'tft', '2xko', 'lor'];
+  assert.deepEqual(toggleGame([], 'tft'), ['tft']);
   assert.deepEqual(toggleGame(all, 'val'), ['val']);
   assert.deepEqual(toggleGame(['val'], 'lol'), ['lol', 'val']);
   assert.deepEqual(toggleGame(['lol', 'val'], 'val'), ['lol']);
-  assert.deepEqual(toggleGame(['lol'], 'lol'), ['lol']);
+  assert.deepEqual(toggleGame(['lol'], 'lol'), []);
   assert.deepEqual(toggleGame(['lol', 'val', 'tft', '2xko'], 'lor'), all);
   assert.deepEqual(toggleGame(['val'], 'all'), all);
-  assert.deepEqual(toggleGame(all, 'all'), all);
-  assert.deepEqual(toggleGame([], 'tft'), ['tft']);
+  assert.deepEqual(toggleGame([], 'all'), all);
+  assert.deepEqual(toggleGame(all, 'all'), []);
 });
 
 test('search ignores case and accents and also looks at the login but not at old notes or old tags', async () => {

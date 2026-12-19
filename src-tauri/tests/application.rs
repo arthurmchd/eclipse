@@ -1,5 +1,7 @@
 #[path = "application/app_ports.rs"]
 mod app_ports;
+#[path = "application/companions.rs"]
+mod companions;
 #[path = "application/language.rs"]
 mod language;
 #[path = "application/manager_service.rs"]

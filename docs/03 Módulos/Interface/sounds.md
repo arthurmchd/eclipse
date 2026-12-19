@@ -34,11 +34,12 @@ Escolhe o som de cada gesto (passar o mouse ou clicar numa placa, no Jogar, nas 
 - **Só o kit do League.** Os nomes são uma lista fechada; `play` recusa nomes fora dela, inclusive os herdados de `Object` (`Object.hasOwn`). A CSP de `cards.html` libera áudio só de `https://raw.communitydragon.org`.
 - **Caixas de marcar tocam no `change`, não no clique.** O clique no rótulo gera um segundo clique na caixa; ouvir o clique tocava duas vezes.
 - **Um som por entrada do mouse.** `cards.js` guarda o último alvo (o `id` da conta ou o próprio botão) e só toca quando ele muda. Sem isso, cada `render` que troca as placas sob o mouse tocava de novo.
+- **Diálogo de conta em silêncio (2.41.0).** `clickSound` e `changeSound` devolvem `null` dentro de `#account-dialog`, porque a tela de login da Riot que ele copia não tem som ([[ADR-059 Diálogo de conta no jeito do login da Riot]]).
 - **Volume 0,4** e o mesmo `Audio` reaproveitado (volta ao início a cada toque). Um `play` recusado pelo navegador é ignorado em silêncio.
 
 ## Testes
 
-`sounds.test.js`: nada é criado nem tocado com a opção desligada ou com valor diferente de `true`; um `Audio` por som, com volume 0,4 e o endereço da CommunityDragon; nomes desconhecidos recusados; todos os arquivos no formato `sfx-uikit-*.ogg`; a escolha do som por elemento, incluindo botão desligado e Jogar como Cancelar. O som de verdade não é testado: o Chromium sem janela não tem saída de áudio.
+`sounds.test.js`: nada é criado nem tocado com a opção desligada ou com valor diferente de `true`; um `Audio` por som, com volume 0,4 e o endereço da CommunityDragon; nomes desconhecidos recusados; todos os arquivos no formato `sfx-uikit-*.ogg`; a escolha do som por elemento, incluindo botão desligado, Jogar como Cancelar e o silêncio dentro do diálogo de conta. O som de verdade não é testado: o Chromium sem janela não tem saída de áudio.
 
 ## Pontos de atenção
 

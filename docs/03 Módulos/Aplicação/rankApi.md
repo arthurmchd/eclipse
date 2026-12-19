@@ -26,7 +26,7 @@ tags: [módulo]
 | `VAL_REGIONS` | constante | `br`, `na`, `latam`, `eu`, `kr`, `ap` |
 | `RankApi::new(http, hooks)` | construtor | Instância com fila, cache de cortes e relógio próprios; `RankHttp` é a rede e `ApiHooks` o tempo |
 | `RankApi::live()` | construtor | A instância real, com o `UreqHttp` |
-| `refresh_account(conta, chaves)` | método | Devolve `Refresh { fields, errors }`: campos a mesclar na conta e erros por jogo |
+| `refresh_account(conta, chaves)` | método | Devolve `Refresh { fields, errors, read }`: campos a mesclar na conta, erros por jogo e se algum jogo foi lido |
 | `ladder_cutoffs(challenger, grandmaster, master)` | função | PdL do corte de Desafiante e de Grão-Mestre a partir das três listas |
 | `retry_delay`, `key_hash`, `encode_component`, `map_entry` | funções | Espera do `retry-after`, hash da chave, codificação de URL e entrada de elo, públicas para os testes |
 | `TIMEOUT_MS`, `TOO_SLOW` | constantes | 15 s e o texto do prazo estourado |
@@ -40,6 +40,7 @@ As chaves são `ApiKeys { riot, tft, henrik }` do [[store]]. `fields` pode ter `
 
 ## Invariantes e decisões
 
+- **`read` diz se algo foi lido (2026-12-16, [[ADR-058 Avisos só com certeza]]).** Fica `true` quando o League (Riot ou OP.GG, mesmo que o OP.GG não seja mais novo que o elo salvo), o TFT ou o VALORANT respondeu. O [[refresher]] usa isso para não marcar "atualizado agora" numa passada que não leu nada.
 - **Borda e banner ficam.** 2026-11-20: a chave e o OP.GG trocam o `stats.lol` e o `stats.val` inteiros, então `keep_look` (antes `keep_border`) copia o `border` lido do jogo ([[gameRanks]]) para o objeto novo. Desde a 2.22.4 copia também o `banner`: da 2.22.2 à 2.22.3 cada atualização pela chave ou pelo OP.GG apagava o banner lido, e a placa voltava ao padrão até a próxima leitura do jogo. A chave nunca dá borda nem banner. Desde a 2.27.0 copia também o `splash` e o `companion` dos novos cartões.
 
 - **Chaves opcionais.** Desde 2026-11-08 ([[ADR-031 Elo lido do próprio jogo, sem chave]]), o elo também vem do jogo aberto, sem chave ([[rankWatcher]], [[gameRanks]]). Com chave, este módulo continua escrevendo os `stats` inteiros, e uma leitura do jogo depois escreve por cima: vale a mais recente.

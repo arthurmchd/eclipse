@@ -1,5 +1,5 @@
 use eclipse::platform::windows::login_form::FillFailure;
-use eclipse::riot::riot_version::{layout_failure, newer_riot_message, version_line, RiotVersion, LAST_TESTED_MAJOR, NEWER_RIOT};
+use eclipse::riot::riot_version::{layout_failure, newer_riot_note, version_line, RiotVersion, LAST_TESTED_MAJOR};
 
 #[test]
 fn the_sign_in_log_names_the_riot_version_and_says_when_it_is_newer_than_the_last_tested() {
@@ -11,16 +11,16 @@ fn the_sign_in_log_names_the_riot_version_and_says_when_it_is_newer_than_the_las
 }
 
 #[test]
-fn only_a_form_failure_on_a_newer_riot_becomes_the_update_warning() {
+fn only_a_form_failure_on_a_newer_riot_adds_a_version_note_to_the_log() {
     let newer = Some(RiotVersion([144, 0, 0, 0]));
     for failure in [FillFailure::FormNotReady, FillFailure::InputFailed, FillFailure::Failed] {
         assert!(layout_failure(failure));
-        assert_eq!(newer_riot_message(newer, failure), Some(format!("{NEWER_RIOT}144")));
-        assert_eq!(newer_riot_message(Some(RiotVersion([143, 9, 9, 9])), failure), None);
-        assert_eq!(newer_riot_message(None, failure), None);
+        assert_eq!(newer_riot_note(newer, failure).as_deref(), Some("the form failed on Riot Client 144, newer than the last tested (143)"));
+        assert_eq!(newer_riot_note(Some(RiotVersion([143, 9, 9, 9])), failure), None);
+        assert_eq!(newer_riot_note(None, failure), None);
     }
     for failure in [FillFailure::WindowNotFound, FillFailure::InvalidCredentials, FillFailure::Cancelled] {
         assert!(!layout_failure(failure));
-        assert_eq!(newer_riot_message(newer, failure), None);
+        assert_eq!(newer_riot_note(newer, failure), None);
     }
 }

@@ -7,6 +7,49 @@ tags: [changelog]
 
 Mudanças relevantes, da mais nova para a mais antiga.
 
+## 2026-12-17 · Eclipse 2.42.1: Pequena Lenda do TFT de volta ao cartão
+
+- Relato do usuário: o hexágono do TFT mostrava o ícone do LoL, e não a Pequena Lenda. Desde a 2.27.0 a leitura procurava no cliente do League, mas o TFT tem cliente próprio desde 2026-11-04 e nenhuma conta tinha a Pequena Lenda salva. Com o TFT aberto e a autorização do usuário, o agente achou, só lendo, a Pequena Lenda da conta no `TFT.log` ([[ADR-060 Pequena Lenda pelo log do TFT]]).
+- Com o TFT aberto, o [[rankWatcher]] junta a sessão do Riot Client com o log ([[gameRanks]]) e o novo [[companions]] traduz o id pela lista da CommunityDragon. A leitura no cliente do League saiu, e os elos do LoL não mudam com essa leitura.
+- Conferido com os dados reais: o código achou `tooltip_chibized_base_classic_tier1`, o Chibi Zed que o usuário confirmou, e a imagem responde na CommunityDragon.
+
+## 2026-12-17 · Eclipse 2.42.0: barra de cima com as etiquetas da Riot
+
+- Pedido do usuário: os botões da barra de cima não tinham a estética da Riot. Ele escolheu a proposta C entre oito. Busca, Filtros, ordem, "Adicionar conta", a faixa de baixo e o painel de filtros passaram ao estilo do diálogo de conta: caixa alta de 10 px em negrito, contorno de 2 px, cantos de 4 px e o vermelho da Riot no Adicionar. Só no fundo escuro, o único que existe ([[cards]]).
+- Conferido na prévia em 1136 e 636 px, em português e inglês, com o painel de filtros aberto.
+
+## 2026-12-17 · Eclipse 2.41.1: jogos desmarcados na conta nova
+
+- Pedido do usuário: no "Mostrar em" do cadastro, todos os jogos começam desmarcados, inclusive Todos. Sem nenhum marcado, a conta continua valendo para os cinco jogos. O último jogo pode ser desmarcado e Todos desmarca tudo quando os cinco estão marcados. A edição mostra o que está salvo ([[cards]]).
+
+## 2026-12-17 · Eclipse 2.41.0: diálogo de conta no jeito do login da Riot
+
+- Pedido do usuário: refazer "Adicionar conta" na proposta D, o mais parecido possível com a tela de login da Riot em animações, sons e o resto ([[ADR-059 Diálogo de conta no jeito do login da Riot]]).
+- O agente leu só para leitura o CSS do Riot Client instalado e usou as medidas da tela real: campos cinza de 48 px com o rótulo dentro, que sobe em 0,1 s, borda escura no foco, olho e aviso de Caps Lock na senha, botão quadrado de 64 px com a seta no vermelho da Riot, erro roxo acima dos campos e campo com erro em lilás ([[cards]]).
+- O login da Riot não tem som, então o diálogo ficou em silêncio ([[sounds]]).
+- Uma conta, várias contas, editar, remover, "Preencher com …" e a escolha de jogos continuam iguais. Conferido na prévia com Edge sem janela: vazio, foco, preenchido com Caps Lock, erro, várias contas e edição.
+
+## 2026-12-17 · Eclipse 2.40.1: login depois de uma senha errada
+
+- Relato do usuário: depois de trocar a senha da conta, o Eclipse não entrava nem com a senha nova salva; entrou depois de ele entrar à mão na Riot. O `sign-in.log` real de 2026-12-15 mostrou a senha antiga recusada e, nas duas tentativas seguintes, o formulário da Riot nunca reconhecido em 60 s, sem digitar. Pelo `data.log`, o Eclipse não foi reiniciado entre elas; o login que deu certo foi o que fechou a Riot e a abriu de novo.
+- Agora um formulário que não fica pronto faz o Eclipse fechar a Riot e tentar mais uma vez, sem reenviar senha ([[signInFlow]]).
+- A falha escreve no log o que foi visto (janela, cores, campos do UI Automation), para confirmar a causa na próxima vez ([[riotClient]], [[loginForm]]).
+- Testes novos: reinício uma vez e login entrando, segunda falha sem novo reinício, outras falhas sem reinício, e a linha do retrato no log. Não conferido na Riot real: a causa exata (a mensagem de erro mudando as cores lidas) ainda é suspeita.
+
+## 2026-12-17 · Eclipse 2.40.0: avisos só com certeza
+
+- Pedido do usuário em 2026-12-16: os avisos de erro eram mal explicados ou falsos, e deviam aparecer só com certeza. O agente levantou o código e o `sign-in.log` real (só leitura) e escreveu a [[ADR-058 Avisos só com certeza]].
+- Cada pedido de atenção do login leva um motivo de lista fechada; só os certos (2FA, verificação de segurança, ação pedida pela conta, termos do jogo, jogo recusado) notificam, uma vez por motivo. "A Riot ainda não terminou o login" virou "A Riot ainda não confirmou o login…", sem notificação, e a demora de 35 s é só um status neutro ([[signInFlow]], [[notices]], [[signInService]]).
+- O 2FA ganha do objeto do captcha na mesma resposta da Riot; os estados bloqueantes da sessão do jogador têm texto próprio ([[riotAuthentication]]).
+- Uma leitura do estado que falha é tolerada por 10 s, e a Riot que fecha ou para de responder é dita assim. O diagnóstico depois de uma falha só escreve no log ([[signInFlow]]).
+- Jogo aberto é sucesso: erro ao guardar a sessão, fechar a Riot ou gravar a conta vai para o log; cancelar nesse ponto não faz nada ([[signInFlow]], [[signInService]]).
+- Fim de prazo e falhas com o fato e o que fazer, sem códigos crus nem inglês na tela: formulário da Riot, Riot não encontrada, senha que o Windows não abre, versão nova da Riot só no log ([[riotClient]], [[riotVersion]], [[safeStorage]], [[language]]).
+- Título da notificação pelo que falhou (login, jogo ou Riot); a caixa "O jogo está sendo aberto" é informação ([[notices]], [[main]]).
+- Os cartões mostram o motivo: a barra de atenção usa o texto da operação, e o host entrega as falhas conhecidas traduzidas em vez do genérico ([[cards]], [[managerHost]]).
+- Bugs que davam aviso falso ou nenhum: "Atualizar agora" não fazia nada (faltava `installUpdate` no host); uma falha no download perdia a versão; o prazo de 10 min da página declarava falha com o jogo ainda atualizando; a linha de aviso sumia com a atualização de elos; salvar as configurações falhava pela atualização seguinte; "atualizado agora" aparecia sem nenhum elo lido ([[managerHost]], [[appUpdater]], [[manager-preload]], [[cards]], [[refresher]], [[rankApi]]).
+- O acompanhamento da janela da Riot reinicia o helper sozinho (2 s, 10 s, 30 s) antes de avisar ([[riotWindowObserver]]).
+- Testes novos no Rust e no JS para cada item; 575 testes do Rust e 112 do JS passam, e o Clippy do CI passa. Não conferido na Riot real, em especial o CAPTCHA visível.
+
 ## 2026-12-11 · Eclipse 2.39.3: tela de etapas sem quadrado preto e com animações
 
 - Relato do usuário: na tela de etapas do login aparecia um quadrado preto, ou as animações saíam engasgadas ou não apareciam. O agente investigou pelo código e pelo `sign-in.log` e o usuário pediu as três correções.

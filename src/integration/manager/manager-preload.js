@@ -1,7 +1,7 @@
 const CHANNEL = 'ram-manager:invoke';
 const EVENT_CHANNELS = new Set(['account-updated', 'refresh-progress', 'next-refresh', 'sign-in-status', 'sign-in-operation', 'update-status']);
 
-function createManagerApi({ ipcRenderer, setInterval: repeat = setInterval, clearInterval: clear = clearInterval, now = Date.now, pollMs = 500, signInTimeoutMs = 600000, onUnload, hidden = () => false, onVisibility } = {}) {
+function createManagerApi({ ipcRenderer, setInterval: repeat = setInterval, clearInterval: clear = clearInterval, pollMs = 500, onUnload, hidden = () => false, onVisibility } = {}) {
   const listeners = new Map(), waiting = new Map();
   let cursor = 0, timer = null, polling = false, disposed = false;
   const invoke = (method, args = []) => {
@@ -12,15 +12,20 @@ function createManagerApi({ ipcRenderer, setInterval: repeat = setInterval, clea
     if (channel === 'sign-in-operation') complete(payload);
     for (const callback of listeners.get(channel) || []) { try { callback(payload); } catch {} }
   }
-  function complete(operation) {
+  function complete(operation, current = false) {
     const id = operation?.id || operation?.operationId;
+    if (typeof id !== 'string' || !id) return;
+    for (const [waited, item] of waiting) {
+      if (!current || waited === id) continue;
+      waiting.delete(waited);
+      item.resolve({ ok: false, cancelled: false, unknown: true });
+    }
     const item = waiting.get(id);
-    if (!item || operation.status === 'running') return;
-    if (!['succeeded', 'failed', 'cancelled'].includes(operation.status)) return;
+    if (!item || !['succeeded', 'failed', 'cancelled'].includes(operation.status)) return;
     waiting.delete(id);
     item.resolve(operation.status === 'succeeded'
       ? { ok: true, gameStarted: true }
-      : { ok: false, error: operation.text || operation.error || 'Sign-in did not finish', cancelled: operation.status === 'cancelled' });
+      : { ok: false, error: operation.text || operation.error || '', cancelled: operation.status === 'cancelled' });
   }
   async function poll() {
     if (polling || disposed || (hidden() && !waiting.size)) return;
@@ -41,14 +46,9 @@ function createManagerApi({ ipcRenderer, setInterval: repeat = setInterval, clea
           publish('update-status', data.update);
         }
       }
-      if (waiting.size) complete(await invoke('operation'));
+      if (waiting.size) complete(await invoke('operation'), true);
     } catch {}
-    finally {
-      polling = false;
-      for (const [id, item] of waiting) {
-        if (now() >= item.deadline) { waiting.delete(id); item.resolve({ ok: false, error: 'Sign-in is taking longer. Open Riot Client to inspect it' }); }
-      }
-    }
+    finally { polling = false; }
   }
   function start() {
     if (!timer && !disposed) { timer = repeat(poll, pollMs); timer.unref?.(); }
@@ -65,7 +65,7 @@ function createManagerApi({ ipcRenderer, setInterval: repeat = setInterval, clea
     if (timer) clear(timer);
     timer = null;
     listeners.clear();
-    for (const item of waiting.values()) item.resolve({ ok: false, error: 'The account view was closed', cancelled: false });
+    for (const item of waiting.values()) item.resolve({ ok: false, cancelled: false, unknown: true });
     waiting.clear();
   }
   onUnload?.(dispose);
@@ -87,9 +87,9 @@ function createManagerApi({ ipcRenderer, setInterval: repeat = setInterval, clea
     async signIn(id, game) {
       const accepted = await invoke('signIn', [id, game]);
       if (accepted?.ok === false) return accepted;
-      if (accepted?.ok !== true || typeof accepted.operationId !== 'string' || !accepted.operationId || accepted.operationId.length > 256) return { ok: false, error: 'The account service did not accept the sign-in request' };
+      if (accepted?.ok !== true || typeof accepted.operationId !== 'string' || !accepted.operationId || accepted.operationId.length > 256) return { ok: false, error: '' };
       return new Promise((resolve) => {
-        waiting.set(accepted.operationId, { resolve, deadline: now() + signInTimeoutMs });
+        waiting.set(accepted.operationId, { resolve });
         start();
         poll();
       });

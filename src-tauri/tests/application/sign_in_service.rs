@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use eclipse::application::language::localize;
 use eclipse::application::sign_in_service::{SignInObservers, SignInRunner, SignInService, CANCELLING, KEEP_LEAVING_FAILED};
 use eclipse::application::timers::{ThreadTimers, Timers};
-use eclipse::riot::sign_in_flow::{Closed, SignInOutcome, SignInRequest, StatusDetails, Step};
+use eclipse::riot::sign_in_flow::{Attention, Closed, SignInOutcome, SignInRequest, StatusDetails, Step};
 use eclipse::riot::{RiotError, RiotId, RiotResult};
 use serde_json::{json, Value};
 
@@ -363,7 +363,7 @@ fn progress_is_public_metadata_and_get_state_returns_an_independent_snapshot() {
         Ok(runner.result())
     });
     f.play("lol");
-    assert_eq!(*f.statuses.lock().unwrap(), [json!({ "id": "test-account", "text": "Enter the 2FA code", "needsAttention": true, "nativeClient": false })]);
+    assert_eq!(*f.statuses.lock().unwrap(), [json!({ "id": "test-account", "text": "Enter the 2FA code", "needsAttention": true, "attentionReason": null, "nativeClient": false })]);
     assert_eq!(f.service.get_state()["needsAttention"], false);
 }
 
@@ -378,7 +378,7 @@ fn native_verification_context_is_published_for_manual_handoff_and_cleared_by_la
         (request.status)("Complete the security check in Riot", StatusDetails { needs_attention: true, native_client: true, ..StatusDetails::default() });
         assert_eq!(service.get_state()["nativeClient"], true);
         assert_eq!(service.get_state()["needsAttention"], true);
-        assert_eq!(statuses.lock().unwrap().last().unwrap(), &json!({ "id": "test-account", "text": "Complete the security check in Riot", "needsAttention": true, "nativeClient": true }));
+        assert_eq!(statuses.lock().unwrap().last().unwrap(), &json!({ "id": "test-account", "text": "Complete the security check in Riot", "needsAttention": true, "attentionReason": null, "nativeClient": true }));
         assert_eq!(operations.lock().unwrap().last().unwrap()["nativeClient"], true);
         (request.status)("Preparing the game", StatusDetails::default());
         assert_eq!(service.get_state()["nativeClient"], false);
@@ -602,12 +602,96 @@ fn published_texts_follow_the_chosen_language_while_the_log_stays_in_english() {
 }
 
 #[test]
-fn a_store_failure_after_riot_signed_in_fails_the_operation_with_its_message() {
+fn a_store_failure_after_the_game_opened_only_reaches_the_log_with_a_fixed_line() {
+    for (method, line) in [
+        ("save_session", "could not save the session after the sign-in"),
+        ("set_current_account", "could not mark the account as current after the sign-in"),
+        ("update_account_fields", "could not update the account after the sign-in"),
+    ] {
+        let f = fixture();
+        f.store.fail(method);
+        let operation = f.play("lol");
+        assert_eq!(operation["status"], "succeeded", "{method}");
+        assert_eq!(operation["text"], "Game opened", "{method}");
+        assert!(operation.get("error").is_none(), "{method}");
+        assert_eq!(*f.launched.lock().unwrap(), 1, "{method}");
+        assert!(f.logs().contains(&line.to_string()), "{method}");
+        assert!(!f.logs().iter().any(|logged| logged.contains("storage unavailable")), "{method}");
+    }
     let f = fixture();
-    f.store.fail("save_session");
+    f.store.fail("forget_session");
+    let mut result = f.runner.result();
+    result.session_rejected = true;
+    *f.runner.result.lock().unwrap() = result;
+    assert_eq!(f.play("lol")["status"], "succeeded");
+    assert!(f.logs().contains(&"could not forget the rejected session after the sign-in".to_string()));
+}
+
+#[test]
+fn the_attention_reason_of_a_status_reaches_the_operation_and_is_cleared_by_later_progress_and_the_end() {
+    let f = fixture();
+    let statuses = f.statuses.clone();
+    f.behave(move |runner, request| {
+        let service = runner.service();
+        (request.status)("Riot needs your 2FA code. Enter it in the Riot window", StatusDetails { needs_attention: true, native_client: true, step: Step::SignIn, reason: Some(Attention::TwoFactor), ..StatusDetails::default() });
+        assert_eq!(service.get_state()["attentionReason"], "two_factor");
+        assert_eq!(statuses.lock().unwrap().last().unwrap()["attentionReason"], "two_factor");
+        (request.status)("Still waiting for Riot to confirm the sign-in…", StatusDetails { step: Step::SignIn, ..StatusDetails::default() });
+        assert_eq!(service.get_state()["attentionReason"], Value::Null);
+        assert_eq!(service.get_state()["needsAttention"], false);
+        (request.status)("Riot has not confirmed the sign-in yet. If its window asks for something, finish it there", StatusDetails { needs_attention: true, step: Step::SignIn, reason: Some(Attention::Unconfirmed), ..StatusDetails::default() });
+        assert_eq!(service.get_state()["attentionReason"], "unconfirmed");
+        Ok(runner.result())
+    });
+    let finished = f.play("lol");
+    assert_eq!(finished["attentionReason"], Value::Null);
+    assert_eq!(finished["needsAttention"], false);
+}
+
+#[test]
+fn a_failure_keeps_only_the_attention_reason_riot_confirmed_and_a_cancel_drops_it() {
+    for cancel in [false, true] {
+        let f = fixture();
+        f.behave(move |runner, request| {
+            (request.status)("Riot needs your 2FA code. Enter it in the Riot window", StatusDetails { needs_attention: true, native_client: true, step: Step::SignIn, reason: Some(Attention::TwoFactor), ..StatusDetails::default() });
+            if cancel {
+                runner.service().cancel();
+            }
+            Err(error_with("Timed out", |error| {
+                error.needs_attention = true;
+                error.native_client = true;
+                error.attention = Some(Attention::TwoFactor.code());
+            }))
+        });
+        let operation = f.play("lol");
+        assert_eq!(operation["attentionReason"], if cancel { Value::Null } else { json!("two_factor") });
+        assert_eq!(operation["needsAttention"], !cancel);
+    }
+    let f = fixture();
+    f.behave(|_, request| {
+        (request.status)("Riot has not confirmed the sign-in yet. If its window asks for something, finish it there", StatusDetails { needs_attention: true, reason: Some(Attention::Unconfirmed), ..StatusDetails::default() });
+        Err(RiotError::new("Riot did not confirm the sign-in within 3 minutes. Check the Riot window and try again"))
+    });
     let operation = f.play("lol");
     assert_eq!(operation["status"], "failed");
-    assert_eq!(operation["error"], "storage unavailable");
+    assert_eq!(operation["attentionReason"], Value::Null);
+    assert_eq!(operation["needsAttention"], false);
+}
+
+#[test]
+fn a_cancel_after_the_game_opened_is_ignored_and_the_sign_in_still_succeeds() {
+    let f = fixture();
+    f.behave(|runner, request| {
+        (request.status)("Game opened", StatusDetails { signed_in: true, step: Step::Done, ..StatusDetails::default() });
+        assert_eq!(runner.service().cancel(), json!({ "ok": true }));
+        assert!(request.cancel.unwrap().check().is_ok());
+        assert_eq!(runner.service().get_state()["text"], "Game opened");
+        Ok(runner.result())
+    });
+    let operation = f.play("lol");
+    assert_eq!(operation["status"], "succeeded");
+    assert_eq!(operation["text"], "Game opened");
+    assert!(!f.operations.lock().unwrap().iter().any(|operation| operation["text"] == CANCELLING));
 }
 
 #[test]

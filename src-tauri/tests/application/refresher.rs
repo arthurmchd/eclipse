@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex};
 
+use eclipse::application::rank_api::Refresh;
 use eclipse::application::refresher::{iso, RefreshHooks, RefreshStore, Refresher, FAILED, FOLLOW_UP_MS, MIN_DELAY_MS};
 use eclipse::application::store::ApiKeys;
 use serde_json::{json, Map, Value};
@@ -61,6 +62,11 @@ struct Setup {
     refreshed: Arc<Mutex<Vec<String>>>,
     checks: Arc<Mutex<usize>>,
     events: Arc<Mutex<Vec<(String, Value)>>>,
+    reading: Arc<Mutex<bool>>,
+}
+
+fn read(fields: Value, read: bool) -> Refresh {
+    Refresh { fields: fields.as_object().unwrap().clone(), errors: Map::new(), read }
 }
 
 fn setup(ids: &[&str], keys: ApiKeys) -> Setup {
@@ -70,21 +76,22 @@ fn setup(ids: &[&str], keys: ApiKeys) -> Setup {
     let refreshed: Arc<Mutex<Vec<String>>> = Arc::default();
     let checks: Arc<Mutex<usize>> = Arc::default();
     let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
-    let (seen, checked, published) = (refreshed.clone(), checks.clone(), events.clone());
+    let reading = Arc::new(Mutex::new(true));
+    let (seen, checked, published, ranks, game) = (refreshed.clone(), checks.clone(), events.clone(), reading.clone(), reading.clone());
     let hooks = RefreshHooks {
         refresh_account: Box::new(move |account, _keys| {
             seen.lock().unwrap().push(account["id"].as_str().unwrap().to_string());
-            json!({ "rank": "GOLD" }).as_object().unwrap().clone()
+            read(json!({ "rank": "GOLD" }), *ranks.lock().unwrap())
         }),
         check_game: Box::new(move || {
             *checked.lock().unwrap() += 1;
-            true
+            *game.lock().unwrap()
         }),
         publish: Box::new(move |channel, payload| published.lock().unwrap().push((channel.to_string(), payload.clone()))),
         now: Box::new(|| NOW),
     };
     let refresher = Refresher::new(store.clone(), timers.clone(), hooks);
-    Setup { refresher, store, timers, refreshed, checks, events }
+    Setup { refresher, store, timers, refreshed, checks, events, reading }
 }
 
 fn opgg_setup(ids: &[&str], from_opgg: &'static [&'static str]) -> Setup {
@@ -100,14 +107,14 @@ fn opgg_setup(ids: &[&str], from_opgg: &'static [&'static str]) -> Setup {
             let id = account["id"].as_str().unwrap().to_string();
             seen.lock().unwrap().push(id.clone());
             let lol = if from_opgg.contains(&id.as_str()) { json!({ "source": "opgg" }) } else { json!({ "level": 30 }) };
-            json!({ "stats": { "lol": lol } }).as_object().unwrap().clone()
+            read(json!({ "stats": { "lol": lol } }), true)
         }),
         check_game: Box::new(|| true),
         publish: Box::new(|_, _| {}),
         now: Box::new(|| NOW),
     };
     let refresher = Refresher::new(store.clone(), timers.clone(), hooks);
-    Setup { refresher, store, timers, refreshed, checks, events }
+    Setup { refresher, store, timers, refreshed, checks, events, reading: Arc::new(Mutex::new(true)) }
 }
 
 fn keyed() -> ApiKeys {
@@ -207,11 +214,38 @@ fn the_next_update_follows_the_interval_from_the_last_one_and_never_comes_sooner
     setup.refresher.schedule();
     assert_eq!(setup.refresher.next_refresh(), json!(iso(NOW)));
     assert_eq!(setup.timers.delays(), [MIN_DELAY_MS as u64]);
+    *setup.store.last.lock().unwrap() = Some("not a date".into());
+    assert_eq!(setup.refresher.next_refresh(), json!(iso(NOW)));
     setup.timers.next(Some(MIN_DELAY_MS as u64));
     setup.drain();
     assert_eq!(setup.refreshed(), ["a"]);
-    *setup.store.last.lock().unwrap() = Some("not a date".into());
-    assert_eq!(setup.refresher.next_refresh(), json!(iso(NOW)));
+    assert_eq!(setup.refresher.next_refresh(), json!(iso(NOW + 30 * 60_000)));
+}
+
+#[test]
+fn a_full_update_that_read_no_rank_keeps_the_last_update_time_but_still_waits_the_interval() {
+    let setup = setup(&["a", "b"], keyed());
+    *setup.store.minutes.lock().unwrap() = 30.0;
+    *setup.store.last.lock().unwrap() = Some(iso(NOW - 90 * 60_000));
+    *setup.reading.lock().unwrap() = false;
+    setup.refresher.request(None);
+    setup.drain();
+    assert_eq!(setup.refreshed(), ["a", "b"]);
+    assert_eq!(*setup.store.last.lock().unwrap(), Some(iso(NOW - 90 * 60_000)));
+    assert_eq!(setup.channel("account-updated").len(), 2);
+    assert_eq!(setup.refresher.next_refresh(), json!(iso(NOW + 30 * 60_000)));
+    assert_eq!(setup.timers.delays(), [30 * 60_000]);
+    assert!(setup.store.logs.lock().unwrap().is_empty());
+    let offline = self::setup(&["a"], ApiKeys::default());
+    *offline.reading.lock().unwrap() = false;
+    offline.refresher.request(None);
+    offline.drain();
+    assert_eq!(*offline.checks.lock().unwrap(), 1);
+    assert_eq!(*offline.store.last.lock().unwrap(), None);
+    *offline.reading.lock().unwrap() = true;
+    offline.refresher.request(None);
+    offline.drain();
+    assert_eq!(*offline.store.last.lock().unwrap(), Some(iso(NOW)));
 }
 
 #[test]

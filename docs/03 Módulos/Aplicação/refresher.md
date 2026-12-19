@@ -36,6 +36,7 @@ tags: [módulo, tauri]
 - **Uma passada por vez, e no máximo uma na fila.** Contas pedidas durante uma passada entram numa fila única, sem repetir; um pedido de todas transforma a fila em "todas"; um pedido de todas durante uma passada de todas é ignorado. Igual ao JS, conferido pelo mesmo cenário do `mainStartup.test.js`.
 - **Sem chave de API, o jogo aberto primeiro e depois todas as contas.** Sem chave da Riot, TFT ou HenrikDev, a passada chama o `check` do [[rankWatcher]] e, desde 2026-11-15, também o `refresh_account` de cada conta, que busca o League no OP.GG ([[ADR-037 Elo do League pelo OP.GG]], [[opgg]]). Até lá, ela só lia o jogo aberto.
 - **Só a passada de todas marca `lastRefresh`.** Uma passada parcial, uma interrompida pela saída do app e uma que falhou ao gravar não mexem nele. A falha vai ao `data.log` com o texto fixo `FAILED`.
+- **`lastRefresh` só quando algum elo foi lido (2026-12-16, [[ADR-058 Avisos só com certeza]]).** Antes, uma passada de todas sem nenhuma leitura (sem rede, OP.GG ocupado, chaves recusadas) marcava a hora e os [[cards]] diziam "atualizado agora". Agora o gancho `refresh_account` devolve o `Refresh` do [[rankApi]], com `read`, e a passada só grava `lastRefresh` se uma conta leu algum jogo ou, sem chave, se o `check_game` do [[rankWatcher]] leu o jogo aberto. Para o agendamento não virar um laço de 5 s sem rede, a hora da passada fica em memória (`attempted`) e a próxima conta a partir da mais nova entre ela e `lastRefresh`. Não gravar não é falha: nada vai ao `data.log`.
 - **A próxima atualização nunca vem antes de 5 segundos** e é `max(agora, última + intervalo)`. Intervalo 0 desliga o agendamento e publica `next-refresh` vazio. Ao iniciar, se a próxima já venceu (com 1 segundo de folga) e há contas, a passada começa na hora.
 - **Parar é definitivo.** `stop` cancela o agendamento, corta a passada antes da próxima conta e faz pedidos novos serem ignorados.
 
@@ -43,7 +44,7 @@ tags: [módulo, tauri]
 
 ## Testes
 
-`src-tauri/tests/application/refresher.rs` cobre a fila (o cenário do JS, inclusive a conta que falha), o progresso e os eventos, a passada sem chave lendo o jogo e atualizando todas as contas, a segunda leitura do OP.GG (só a pedido do usuário, uma vez, também quando o pedido chega durante uma atualização automática, e cancelada ao parar), o agendamento a partir da última atualização, o início com atualização vencida e a parada no meio.
+`src-tauri/tests/application/refresher.rs` cobre a passada sem leitura (hora antiga mantida, próxima depois do intervalo e não em 5 s, sem linha no log, com e sem chave), a fila (o cenário do JS, inclusive a conta que falha), o progresso e os eventos, a passada sem chave lendo o jogo e atualizando todas as contas, a segunda leitura do OP.GG (só a pedido do usuário, uma vez, também quando o pedido chega durante uma atualização automática, e cancelada ao parar), o agendamento a partir da última atualização, o início com atualização vencida e a parada no meio.
 
 ## Pontos de atenção
 

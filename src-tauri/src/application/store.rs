@@ -13,6 +13,8 @@ use serde_json::{json, Map, Value};
 
 use crate::platform::windows::safe_storage::Cipher;
 
+pub const DATA_FILE: &str = "data.json";
+pub const LIST_CHANGED: &str = "The account list changed";
 pub const RETIRED_SETTINGS: [&str; 4] = ["minimizeOnLaunch", "hideRiotClient", "closeRiotClient", "streamerMode"];
 const BACKUP_ACCOUNT_FIELDS: [&str; 13] = ["id", "createdAt", "gameName", "tagLine", "region", "valRegion", "username", "password", "note", "lastSeason", "ban", "pinned", "games"];
 pub const ACCOUNT_GAMES: [&str; 5] = ["lol", "val", "tft", "2xko", "lor"];
@@ -145,7 +147,7 @@ impl Store {
     pub fn open(dir: &Path, cipher: Arc<dyn Cipher>) -> Self {
         let mut store = Self {
             dir: dir.to_path_buf(),
-            file: dir.join("data.json"),
+            file: dir.join(DATA_FILE),
             sessions_dir: dir.join("sessions"),
             backups_dir: dir.join("backups"),
             data: StoreData::default(),
@@ -430,7 +432,7 @@ impl Store {
         present.sort();
         wanted.dedup();
         if wanted.len() != ids.len() || wanted != present {
-            return Err("The account list changed".into());
+            return Err(LIST_CHANGED.into());
         }
         let previous = self.data.accounts.clone();
         self.data.accounts.sort_by_key(|account| ids.iter().position(|id| *id == text_of(account.get("id"))).unwrap_or(usize::MAX));

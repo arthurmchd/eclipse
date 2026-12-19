@@ -12,11 +12,11 @@ export const gamesOf = (account) => {
 };
 
 export function toggleGame(games, game) {
-  if (!ACCOUNT_GAMES.includes(game)) return ACCOUNT_GAMES.slice();
   const current = ACCOUNT_GAMES.filter((item) => games.includes(item));
+  if (!ACCOUNT_GAMES.includes(game)) return current.length === ACCOUNT_GAMES.length ? [] : ACCOUNT_GAMES.slice();
   if (!current.length || current.length === ACCOUNT_GAMES.length) return [game];
   const next = current.includes(game) ? current.filter((item) => item !== game) : [...current, game];
-  return next.length ? ACCOUNT_GAMES.filter((item) => next.includes(item)) : current;
+  return ACCOUNT_GAMES.filter((item) => next.includes(item));
 }
 
 const fold = (value) => String(value ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();

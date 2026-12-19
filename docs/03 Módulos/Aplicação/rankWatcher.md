@@ -35,6 +35,7 @@ tags: [módulo]
 
 ## Invariantes e decisões
 
+- **Pequena Lenda com o TFT aberto (2.42.1, [[ADR-060 Pequena Lenda pelo log do TFT]]).** Com `processes.tft`, o observador pede ao `RankRiot::tft()` o Riot ID e o `contentId` e ao gancho `companion_icon` (ligado ao [[companions]] pelo [[main]]) o nome do ícone, e grava só `lol.companion`. É uma leitura só de aparência (`Source::Tft`): `merge_reading` só mexe em `level`, `iconId`, `solo`, `flex`, `updatedAt`, `source` e no erro do `lol` quando a leitura traz `solo`, então os elos do LoL e a hora da última atualização ficam como estavam. Sem mudança, não grava, nem depois dos 10 min de `RESAVE_MS`. Sem Pequena Lenda conhecida, anota "could not read the Little Legend from the TFT client"; com uma conta não salva, avisa como nas outras leituras.
 - **Fundo e Pequena Lenda como o banner (2.27.0).** `merge_reading` trata `lol.splash` e `lol.companion` ([[gameRanks]]) como o `banner`: uma leitura com o texto troca o salvo, e uma leitura sem ele, ou com outro tipo, mantém o salvo.
 - **Borda só do jogo.** 2026-11-20: uma leitura com `border` (inclusive `null`, que é "nenhuma borda equipada") troca a salva em `lol` ou `val`; uma leitura sem o campo (o `lol-regalia` não respondeu, ou a presença não disse) mantém a anterior ([[gameRanks]]).
 
