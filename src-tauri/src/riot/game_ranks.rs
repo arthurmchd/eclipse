@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -180,7 +181,7 @@ pub fn league_banner(regalia: &Value, chosen: Option<&str>, inventory: Option<&V
 }
 
 pub const SUMMONER_PROFILE: &str = "/lol-summoner/v1/current-summoner/summoner-profile";
-pub const TFT_COMPANIONS: &str = "/lol-cosmetics/v1/inventories/tft/companions";
+pub const MAX_TFT_LOG: u64 = 16 * 1024 * 1024;
 
 pub fn background_skin(profile: &Value) -> Option<i64> {
     profile.get("backgroundSkinId").and_then(Value::as_i64).filter(|id| (1000..=9_999_999).contains(id))
@@ -197,10 +198,34 @@ pub fn skin_splash(champion: &Value, skin: i64) -> Option<String> {
     path.captures(found.get("splashPath")?.as_str()?).map(|found| found[1].to_lowercase())
 }
 
-pub fn chosen_companion(inventory: &Value) -> Option<String> {
+pub fn companion_icon(loadouts_icon: &str) -> Option<String> {
     static PATH: OnceLock<Regex> = OnceLock::new();
     let path = PATH.get_or_init(|| Regex::new(r"(?i)^/lol-game-data/assets/ASSETS/Loadouts/Companions/([a-z0-9_]{1,120})\.png$").unwrap());
-    path.captures(inventory.get("selectedLoadoutItem")?.get("loadoutsIcon")?.as_str()?).map(|found| found[1].to_lowercase())
+    path.captures(loadouts_icon).map(|found| found[1].to_lowercase())
+}
+
+pub fn tft_tactician(log: &str, puuid: &str) -> Option<String> {
+    static MEMBER: OnceLock<Regex> = OnceLock::new();
+    static TACTICIAN: OnceLock<Regex> = OnceLock::new();
+    let member = MEMBER.get_or_init(|| Regex::new(r#"\{"puuid":"([0-9A-Fa-f-]{36})"[^{}]*?"metadata":\{"memberData":\{([^{}]*)\}"#).unwrap());
+    let tactician = TACTICIAN.get_or_init(|| Regex::new(r#""TFT\.Tactician":"([0-9A-Fa-f-]{36})""#).unwrap());
+    let log = log.replace("\\\"", "\"");
+    member
+        .captures_iter(&log)
+        .filter(|found| found[1].eq_ignore_ascii_case(puuid))
+        .filter_map(|found| tactician.captures(&found[2]).map(|chosen| chosen[1].to_string()))
+        .filter(|id| uuid_like(id))
+        .last()
+        .map(|id| id.to_lowercase())
+}
+
+pub fn read_tail(path: &Path, max: u64) -> Option<String> {
+    let mut file = fs::File::open(path).ok()?;
+    let size = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(size.saturating_sub(max))).ok()?;
+    let mut bytes = Vec::new();
+    file.take(max).read_to_end(&mut bytes).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn val_border(player: &Value) -> Option<Value> {
@@ -250,9 +275,12 @@ pub fn parse_valorant(session: &Value, presences: &Value) -> Option<Reading> {
     Some(Reading { riot_id: RiotId { game_name, tag_line }, lol: None, tft: None, val: Some(val) })
 }
 
+type LogReader = Arc<dyn Fn() -> Option<String> + Send + Sync>;
+
 pub struct GameRanks {
     league_api: Arc<dyn LocalApi>,
     riot_api: Arc<dyn LocalApi>,
+    tft_log: LogReader,
 }
 
 fn answer(api: &dyn LocalApi, route: &str) -> Option<Value> {
@@ -262,7 +290,22 @@ fn answer(api: &dyn LocalApi, route: &str) -> Option<Value> {
 
 impl GameRanks {
     pub fn new(league_api: Arc<dyn LocalApi>, riot_api: Arc<dyn LocalApi>) -> Self {
-        Self { league_api, riot_api }
+        let tft_log: LogReader = Arc::new(|| crate::paths::tft_log_file().and_then(|path| read_tail(&path, MAX_TFT_LOG)));
+        Self { league_api, riot_api, tft_log }
+    }
+
+    pub fn with_tft_log(mut self, tft_log: LogReader) -> Self {
+        self.tft_log = tft_log;
+        self
+    }
+
+    pub fn tft(&self) -> Option<(RiotId, String)> {
+        let session = answer(self.riot_api.as_ref(), "/chat/v1/session")?;
+        let puuid = name(session.get("puuid"), 100)?;
+        let game_name = name(session.get("game_name"), 64)?;
+        let tag_line = name(session.get("game_tag"), 16)?;
+        let tactician = tft_tactician(&(self.tft_log)()?, &puuid)?;
+        Some((RiotId { game_name, tag_line }, tactician))
     }
 
     pub fn league(&self) -> Option<Reading> {
@@ -281,9 +324,6 @@ impl GameRanks {
             let skin = answer(self.league_api.as_ref(), SUMMONER_PROFILE).and_then(|profile| background_skin(&profile));
             if let Some(splash) = skin.and_then(|skin| answer(self.league_api.as_ref(), &champion_route(skin)).and_then(|champion| skin_splash(&champion, skin))) {
                 lol["splash"] = Value::String(splash);
-            }
-            if let Some(companion) = answer(self.league_api.as_ref(), TFT_COMPANIONS).and_then(|inventory| chosen_companion(&inventory)) {
-                lol["companion"] = Value::String(companion);
             }
         }
         Some(reading)

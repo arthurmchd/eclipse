@@ -1,7 +1,3 @@
-use std::sync::OnceLock;
-
-use regex::Regex;
-
 pub const LANGUAGES: [&str; 2] = ["pt", "en"];
 pub const DEFAULT_LANGUAGE: &str = "pt";
 
@@ -31,17 +27,34 @@ pub const MESSAGES: &[(&str, &str)] = &[
     ("Riot Client opened", "Riot Client aberto"),
     ("Riot needs your 2FA code. Enter it in the Riot window", "A Riot pede seu código de 2FA. Digite-o na tela da Riot"),
     ("Riot needs a security check. Complete it in the Riot window", "A Riot pede uma verificação de segurança. Conclua-a na tela da Riot"),
-    ("Riot has not finished signing in. Check the Riot window in case it needs you", "A Riot ainda não terminou o login. Confira a tela da Riot, caso ela precise de você"),
-    ("Sign-in is taking longer. Check the Riot window in case it needs you", "O login está demorando. Confira a tela da Riot caso ela precise de você"),
+    ("Riot has not confirmed the sign-in yet. If its window asks for something, finish it there", "A Riot ainda não confirmou o login. Se a janela dela pedir algo, conclua por lá"),
+    ("Still waiting for Riot to confirm the sign-in…", "Ainda esperando a Riot confirmar o login…"),
+    ("Riot needs you to accept its terms for this account. Accept them in the Riot window", "A Riot pede que você aceite os termos dela nesta conta. Aceite na janela da Riot"),
+    ("Riot needs you to confirm or choose the Riot ID of this account. Do it in the Riot window", "A Riot pede que você confirme ou escolha o Riot ID desta conta. Faça isso na janela da Riot"),
+    ("Riot needs you to choose the region of this account. Choose it in the Riot window", "A Riot pede que você escolha a região desta conta. Escolha na janela da Riot"),
+    ("Riot needs you to verify this account. Follow the steps in the Riot window", "A Riot pede uma verificação desta conta. Siga os passos na janela da Riot"),
+    ("Riot says this account has a restriction. See the details in the Riot window", "A Riot informa que esta conta tem uma restrição. Veja os detalhes na janela da Riot"),
+    ("Riot needs you to finish the sign-in in its window", "A Riot pede que você termine o login na janela dela"),
+    ("Riot refused the sign-in without saying why. Try again in a moment", "A Riot recusou o login sem dizer o motivo. Tente de novo em instantes"),
+    ("The Riot Client was closed during the sign-in", "O Riot Client foi fechado durante o login"),
+    ("Riot stopped responding during the sign-in. Try again", "A Riot parou de responder durante o login. Tente de novo"),
+    ("Riot did not confirm the sign-in within 3 minutes. Check the Riot window and try again", "A Riot não confirmou o login em 3 minutos. Confira a janela da Riot e tente de novo"),
+    ("Riot asked for the 2FA code and the sign-in was not finished within 3 minutes. Enter the code in the Riot window and try again", "A Riot pediu o código de 2FA e o login não foi concluído em 3 minutos. Digite o código na janela da Riot e tente de novo"),
+    ("Riot asked for a security check and the sign-in was not finished within 3 minutes. Complete it in the Riot window and try again", "A Riot pediu uma verificação de segurança e o login não foi concluído em 3 minutos. Conclua-a na janela da Riot e tente de novo"),
+    ("Riot asked for an action on this account and the sign-in was not finished within 3 minutes. Finish it in the Riot window and try again", "A Riot pediu uma ação nesta conta e o login não foi concluído em 3 minutos. Conclua-a na janela da Riot e tente de novo"),
+    ("The game did not open within 3 minutes. Check the Riot window", "O jogo não abriu em 3 minutos. Confira a janela da Riot"),
+    ("The game did not open within 3 minutes after Riot accepted the request. Check the Riot window", "O jogo não abriu em 3 minutos depois que a Riot aceitou o pedido. Confira a janela da Riot"),
+    ("The Riot window did not appear within 1 minute. Open the Riot Client and sign in there", "A janela da Riot não apareceu em 1 minuto. Abra o Riot Client e entre na conta por lá"),
+    ("The Riot sign-in screen was not ready within 1 minute. Finish the sign-in in the Riot window", "A tela de login da Riot não ficou pronta em 1 minuto. Termine o login na janela da Riot"),
+    ("Check the username and password saved in this account", "Confira o usuário e a senha salvos nesta conta"),
+    ("Eclipse could not type in the Riot sign-in form because its window closed or changed. Try again", "O Eclipse não conseguiu digitar no formulário da Riot porque a janela dela fechou ou mudou. Tente de novo"),
+    ("Filling in the sign-in failed. Try again", "O preenchimento do login falhou. Tente de novo"),
     ("The game is taking longer to open or is updating…", "O jogo está demorando para abrir ou está atualizando…"),
     ("Riot needs you to accept the game terms. Click Play in the Riot window to read and accept them", "A Riot precisa que você aceite os termos do jogo. Clique em Jogar na janela da Riot para ler e aceitar"),
     ("Riot refused to open the game. Check the Riot window", "A Riot recusou abrir o jogo. Confira a janela da Riot"),
     ("Accept the game terms in the Riot Client, then try Play again", "Aceite os termos do jogo no Riot Client e tente Jogar de novo"),
-    ("Sign-in timed out waiting for your attention. Complete the pending step in Riot Client, then try Play again", "O login expirou esperando sua ação. Conclua a etapa pendente no Riot Client e tente Jogar de novo"),
-    ("Sign-in timed out. Open the Riot Client to see what happened", "O login expirou. Abra o Riot Client para ver o que aconteceu"),
     ("Wrong username or password", "Usuário ou senha incorretos"),
     ("Too many attempts, wait a few minutes", "Muitas tentativas, aguarde alguns minutos"),
-    ("Riot security check timed out. Open the Riot Client to continue", "A verificação de segurança da Riot expirou. Abra o Riot Client para continuar"),
     ("Riot could not complete sign-in. Open Riot Client to continue", "A Riot não conseguiu concluir o login. Abra o Riot Client para continuar"),
     ("Riot could not initialize sign-in. Open Riot Client to continue", "A Riot não conseguiu iniciar o login. Abra o Riot Client para continuar"),
     ("Riot could not confirm the sign-in session. Open Riot Client to continue", "A Riot não conseguiu confirmar a sessão. Abra o Riot Client para continuar"),
@@ -50,13 +63,10 @@ pub const MESSAGES: &[(&str, &str)] = &[
     ("Could not verify the signed-in account", "Não foi possível confirmar a conta conectada"),
     ("Could not sign out the previous account", "Não foi possível sair da conta anterior"),
     ("The game update did not finish in time. Open Riot Client to check the update", "A atualização do jogo não terminou a tempo. Abra o Riot Client para conferir"),
-    ("The game did not open. Open the Riot Client to check updates or the installation", "O jogo não abriu. Abra o Riot Client para conferir atualizações ou a instalação"),
     ("The game did not open. Open the Riot Client to see what happened", "O jogo não abriu. Abra o Riot Client para ver o que aconteceu"),
     ("The Riot Client did not finish signing in. Open it to see what happened", "O Riot Client não terminou de entrar na conta. Abra-o para ver o que aconteceu"),
     ("The Riot Client did not start. Open it to see what happened", "O Riot Client não iniciou. Abra-o para ver o que aconteceu"),
     ("The Riot Client did not start", "O Riot Client não iniciou"),
-    ("The Riot Client window did not open", "A janela do Riot Client não abriu"),
-    ("The Riot Client sign-in screen did not load. Finish signing in there", "A tela de login do Riot Client não carregou. Termine o login por lá"),
     ("The Riot background sign-in service returned an invalid response", "O serviço de login da Riot devolveu uma resposta inválida"),
     ("The Riot authentication service returned an invalid response", "O serviço de autenticação da Riot devolveu uma resposta inválida"),
     ("The local Riot service could not complete the request", "O serviço local da Riot não concluiu o pedido"),
@@ -66,7 +76,7 @@ pub const MESSAGES: &[(&str, &str)] = &[
     ("Could not close the Riot Client", "Não foi possível fechar o Riot Client"),
     ("Could not update the Riot Client settings file", "Não foi possível atualizar o arquivo de configurações do Riot Client"),
     ("Could not check running Riot games. No accounts were switched", "Não foi possível verificar os jogos abertos. Nenhuma conta foi trocada"),
-    ("Riot Client not found. Set its path in Settings", "Riot Client não encontrado. Informe o caminho nas Configurações"),
+    ("Riot Client not found. Install the Riot Client and open Eclipse again", "Riot Client não encontrado. Instale o Riot Client e abra o Eclipse de novo"),
     ("Account not found", "Conta não encontrada"),
     ("Add the username and password first", "Adicione o usuário e a senha primeiro"),
     ("Account credentials changed. Start sign-in again", "Os dados da conta mudaram. Comece o login de novo"),
@@ -76,22 +86,30 @@ pub const MESSAGES: &[(&str, &str)] = &[
     ("The background window guard is shutting down", "O monitor de janelas em segundo plano está sendo encerrado"),
     ("Windows encryption is not available", "A criptografia do Windows não está disponível"),
     ("The game is opening. Wait or cancel from the tray.", "O jogo está sendo aberto. Aguarde ou cancele pela bandeja."),
-    ("Riot Client not found. Install the official client before starting Eclipse.", "Riot Client não encontrado. Instale o cliente oficial antes de iniciar o gerenciador."),
-    ("Could not follow the Riot window. Restart Eclipse.", "Não foi possível acompanhar a janela do Riot. Reinicie o gerenciador."),
+    ("Riot Client not found. Install the official client before starting Eclipse.", "Riot Client não encontrado. Instale o cliente oficial antes de abrir o Eclipse."),
+    ("Eclipse could not open its data folder.", "O Eclipse não conseguiu abrir a pasta onde guarda os dados."),
+    ("Could not follow the Riot window. Restart Eclipse.", "Não foi possível acompanhar a janela da Riot. Reinicie o Eclipse."),
     ("Could not open the accounts in Riot.", "Não foi possível abrir as contas no Riot."),
-    ("Could not update ranks. Check the API keys in Settings", "Não foi possível atualizar os elos. Confira as chaves de API nas Configurações"),
+    ("The Riot Client did not accept the close request", "O Riot Client não aceitou o pedido para fechar"),
+    ("Invalid game", "Jogo inválido"),
+    ("Invalid local Riot request", "Pedido inválido ao serviço local da Riot"),
+    ("The saved password cannot be read on this Windows user or PC. Type it again in Edit account", "A senha salva não pode ser lida neste usuário do Windows ou neste PC. Digite-a de novo em Editar conta"),
+    ("The passwords saved in Eclipse were protected on another Windows user or PC and do not open here", "As senhas salvas no Eclipse foram protegidas em outro usuário do Windows ou outro PC e não abrem aqui"),
+    ("Eclipse is updating. Play after it opens again", "O Eclipse está se atualizando. Jogue depois que ele abrir de novo"),
+    ("Wait for sign-in to finish before changing this account", "Espere o login terminar para mudar esta conta"),
+    ("This account is already in Eclipse", "Esta conta já está no Eclipse"),
+    ("Choose at least one game", "Escolha pelo menos um jogo"),
+    ("Select a supported region", "Escolha um servidor compatível"),
+    ("Add a password for the new account", "Adicione uma senha para a conta nova"),
+    ("Add between 1 and 50 accounts at a time", "Adicione de 1 a 50 contas por vez"),
+    ("Could not open the link", "Não foi possível abrir o link"),
+    ("The account list changed", "A lista de contas mudou"),
+    ("Invalid account command", "Pedido de conta inválido"),
+    ("The account controls are only available in their embedded view", "Os controles das contas só funcionam na janela do Eclipse"),
+    ("Eclipse could not complete the action. Try again", "O Eclipse não conseguiu concluir a ação. Tente de novo"),
 ];
 
-const PATTERNS: &[(&str, &str, &str, &str)] = &[
-    ("^Riot sign-in error: (.+)$", "^Erro de login da Riot: (.+)$", "Riot sign-in error: ", "Erro de login da Riot: "),
-    ("^Riot Client sign-in form failed: (.+)$", "^O formulário de login do Riot Client falhou: (.+)$", "Riot Client sign-in form failed: ", "O formulário de login do Riot Client falhou: "),
-    (
-        r"^Eclipse does not recognize this newer Riot Client yet\. Finish signing in there and check for an Eclipse update\. Riot Client (\d{1,6})$",
-        r"^O Eclipse ainda não reconhece este Riot Client mais novo\. Termine o login por lá e procure uma atualização do Eclipse\. Riot Client (\d{1,6})$",
-        "Eclipse does not recognize this newer Riot Client yet. Finish signing in there and check for an Eclipse update. Riot Client ",
-        "O Eclipse ainda não reconhece este Riot Client mais novo. Termine o login por lá e procure uma atualização do Eclipse. Riot Client ",
-    ),
-];
+pub const LINE_PREFIX: (&str, &str) = ("Line ", "Linha ");
 
 pub struct MainText {
     pub tray_accounts: &'static str,
@@ -101,6 +119,8 @@ pub struct MainText {
     pub tray_quit: &'static str,
     pub game_failed: &'static str,
     pub needs_attention: &'static str,
+    pub sign_in_failed: &'static str,
+    pub riot_failed: &'static str,
     pub open_failed: &'static str,
     pub open_failed_detail: &'static str,
     pub understood: &'static str,
@@ -121,8 +141,10 @@ const MAIN_TEXT_PT: MainText = MainText {
     tray_quit: "Sair",
     game_failed: "Não foi possível abrir o jogo",
     needs_attention: "O login precisa de sua atenção",
+    sign_in_failed: "O login não foi concluído",
+    riot_failed: "Não foi possível abrir a Riot",
     open_failed: "Não foi possível abrir as contas no Riot.",
-    open_failed_detail: "Tente de novo pelo ícone da bandeja. Se continuar, confira se o Riot Client está instalado.",
+    open_failed_detail: "Tente de novo pelo ícone da bandeja.",
     understood: "Entendi",
     old_eclipse_open: "O Eclipse antigo está aberto. Saia dele pela bandeja antes de abrir este.",
     tray_update_checks: "Procurar atualizações",
@@ -141,8 +163,10 @@ const MAIN_TEXT_EN: MainText = MainText {
     tray_quit: "Quit",
     game_failed: "Could not open the game",
     needs_attention: "The sign-in needs your attention",
+    sign_in_failed: "Sign-in did not finish",
+    riot_failed: "Could not open Riot",
     open_failed: "Could not open the accounts in Riot.",
-    open_failed_detail: "Try again from the tray icon. If it keeps failing, check that Riot Client is installed.",
+    open_failed_detail: "Try again from the tray icon.",
     understood: "OK",
     old_eclipse_open: "The old Eclipse is open. Quit it from the tray before opening this one.",
     tray_update_checks: "Check for updates",
@@ -153,16 +177,6 @@ const MAIN_TEXT_EN: MainText = MainText {
     update_failed: "Could not download the Eclipse update. Try again later.",
 };
 
-fn patterns() -> &'static Vec<(Regex, Regex, &'static str, &'static str)> {
-    static COMPILED: OnceLock<Vec<(Regex, Regex, &'static str, &'static str)>> = OnceLock::new();
-    COMPILED.get_or_init(|| {
-        PATTERNS
-            .iter()
-            .map(|(english, portuguese, en_prefix, pt_prefix)| (Regex::new(english).unwrap(), Regex::new(portuguese).unwrap(), *en_prefix, *pt_prefix))
-            .collect()
-    })
-}
-
 pub fn normalize_language(value: Option<&str>) -> &'static str {
     match value {
         Some("en") => "en",
@@ -172,16 +186,15 @@ pub fn normalize_language(value: Option<&str>) -> &'static str {
 
 pub fn localize(text: &str, language: Option<&str>) -> String {
     let english = normalize_language(language) == "en";
-    if let Some((en, pt)) = MESSAGES.iter().find(|(en, pt)| *en == text || *pt == text) {
-        return if english { en } else { pt }.to_string();
+    match MESSAGES.iter().find(|(en, pt)| *en == text || *pt == text) {
+        Some((en, pt)) => if english { en } else { pt }.to_string(),
+        None => text.to_string(),
     }
-    for (en_pattern, pt_pattern, en_prefix, pt_prefix) in patterns() {
-        let captured = en_pattern.captures(text).or_else(|| pt_pattern.captures(text));
-        if let Some(code) = captured.and_then(|found| found.get(1)) {
-            return format!("{}{}", if english { en_prefix } else { pt_prefix }, code.as_str());
-        }
-    }
-    text.to_string()
+}
+
+pub fn saved_language(data: &str) -> &'static str {
+    let parsed = serde_json::from_str::<serde_json::Value>(data).ok();
+    normalize_language(parsed.as_ref().and_then(|value| value.get("settings")).and_then(|settings| settings.get("language")).and_then(serde_json::Value::as_str))
 }
 
 pub fn main_text(language: Option<&str>) -> &'static MainText {

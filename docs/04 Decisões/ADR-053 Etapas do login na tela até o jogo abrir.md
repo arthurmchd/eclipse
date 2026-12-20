@@ -104,3 +104,5 @@ Entre cinco exemplos (véu claro com aviso, desfoque escuro, tudo cinza com a co
 
 - [[overlayCover]] · [[riotOverlay]] · [[riotWindowObserver]] · [[signInFlow]] · [[signInService]] · [[cards]]
 - [[Fluxo de login]] · [[Integração com o Riot Client]] · [[Segurança e privacidade]]
+
+Revisto na 2.40.0 pela [[ADR-058 Avisos só com certeza]] no que toca aos avisos: cada pedido de atenção leva um motivo, só os certos notificam, e a espera sem sinal da Riot é dita como fato.

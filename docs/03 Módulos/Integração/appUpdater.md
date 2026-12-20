@@ -34,12 +34,13 @@ tags: [módulo]
 - **Assinatura antes de rodar (2026-11-21, [[ADR-045 Atualização pelo GitHub]]).** O plugin só roda um Setup cuja assinatura confere com a chave pública do `tauri.conf.json`. A chave privada fica em `%USERPROFILE%\.tauri\eclipse-updater.key`, nunca no repositório; o `.gitignore` também barra `*.key`.
 - **O que o GitHub recebe.** O IP e um pedido do `latest.json` com o agente `tauri-plugin-updater/2.14.1`. O endereço não usa as variáveis do plugin (`{{current_version}}` e outras), então nem a versão instalada vai junto.
 - **A versão encontrada fica guardada.** `check` guarda o `Update` do plugin, e `install` usa esse mesmo; sem um `check` antes, `install` falha.
+- **Falha no download não perde a versão (2026-12-16, [[ADR-058 Avisos só com certeza]]).** Antes, `install` tirava o `Update` guardado antes de baixar; se o download falhava, o próximo "Atualizar agora" dizia "não foi possível" sem tentar. Agora o `Pending` só esquece a versão depois de uma instalação que deu certo. `Pending<T>` é genérico para ser testado sem o plugin.
 - **Saída limpa.** O plugin encerra o processo com `exit(0)` logo depois de abrir o Setup. Antes disso, chama o `antes_de_sair`, que para os serviços como o "Sair" da bandeja, para o observador devolver a animação da Riot ([[riotWindowObserver]]).
 - **Erros sem detalhe.** Qualquer erro do plugin vira `UpdateFailure`, e o [[updates]] só registra uma linha fixa.
 
 ## Testes
 
-`src-tauri/tests/integration/app_updater.rs` confere no `tauri.conf.json` o endereço igual a `ENDPOINT`, o modo `passive`, uma chave pública do minisign (e não uma privada) e `createUpdaterArtifacts` ligado. A pergunta e a instalação reais precisam de um release publicado e não têm teste automático.
+`src-tauri/tests/integration/app_updater.rs` confere no `tauri.conf.json` o endereço igual a `ENDPOINT`, o modo `passive`, uma chave pública do minisign (e não uma privada) e `createUpdaterArtifacts` ligado; desde 2026-12-16, também o `Pending` guardando a versão depois de uma instalação que falhou e esquecendo depois de uma que deu certo. A pergunta e a instalação reais precisam de um release publicado e não têm teste automático.
 
 ## Pontos de atenção
 

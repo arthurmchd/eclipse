@@ -4,16 +4,16 @@ const { createManagerApi } = require('../../../src/integration/manager/manager-p
 
 const flush = async () => { for (let i = 0; i < 8; i++) await new Promise(setImmediate); };
 function fixture(dispatch, extra = {}) {
-  let tick, unload, clock = 0, stopped = false;
+  let tick, unload, stopped = false;
   const calls = [];
   const api = createManagerApi({
     ipcRenderer: { invoke: async (channel, method, args) => { calls.push([channel, method, args]); return dispatch(method, args); } },
     setInterval: (callback) => { tick = callback; return { unref() {} }; },
-    clearInterval: () => { stopped = true; }, now: () => clock, signInTimeoutMs: 100,
+    clearInterval: () => { stopped = true; },
     onUnload: (callback) => { unload = callback; },
     ...extra,
   });
-  return { api, calls, async tick() { await tick?.(); await flush(); }, unload: () => unload(), advance(ms) { clock += ms; }, stopped: () => stopped };
+  return { api, calls, async tick() { await tick?.(); await flush(); }, unload: () => unload(), stopped: () => stopped };
 }
 
 test('the preload exposes fixed account methods and preserves their argument shapes', async () => {
@@ -98,7 +98,29 @@ test('finished operation events preserve failure and cancellation without retryi
   }
 });
 
-test('timeouts and closing the view release waits without cancelling the backend', async () => {
+test('a long sign-in keeps waiting for the backend, which alone says whether it failed', async () => {
+  let operation = { id: 'attempt', status: 'running', text: 'Aguardando a atualização do VALORANT terminar…' };
+  const realNow = Date.now;
+  let clock = realNow();
+  Date.now = () => clock;
+  try {
+    const f = fixture(async (method) => {
+      if (method === 'signIn') return { ok: true, operationId: 'attempt' };
+      if (method === 'events') return { cursor: 0, events: [] };
+      if (method === 'operation') return operation;
+    });
+    let resolved = false;
+    const pending = f.api.signIn('account', 'val').then((value) => { resolved = true; return value; });
+    for (let i = 0; i < 5; i++) { clock += 30 * 60000; await f.tick(); }
+    assert.equal(resolved, false);
+    operation = { id: 'attempt', status: 'failed', text: 'A atualização do jogo não terminou a tempo. Abra o Riot Client para conferir' };
+    await f.tick();
+    assert.deepEqual(await pending, { ok: false, error: 'A atualização do jogo não terminou a tempo. Abra o Riot Client para conferir', cancelled: false });
+    f.unload();
+  } finally { Date.now = realNow; }
+});
+
+test('closing the view releases waits without cancelling the backend or writing a text', async () => {
   const f = fixture(async (method) => {
     if (method === 'signIn') return { ok: true, operationId: 'attempt' };
     if (method === 'events') return { cursor: 0, events: [] };
@@ -106,12 +128,51 @@ test('timeouts and closing the view release waits without cancelling the backend
   });
   const pending = f.api.signIn('account', 'lol');
   await flush();
-  f.advance(101);
   await f.tick();
-  assert.match((await pending).error, /taking longer/);
   f.unload();
+  assert.deepEqual(await pending, { ok: false, cancelled: false, unknown: true });
   assert.equal(f.calls.some((call) => call[1] === 'cancelSignIn'), false);
   await assert.rejects(f.api.init(), /view is closed/);
+});
+
+test('a wait whose operation is no longer the current one ends without inventing a cause', async () => {
+  let events = [];
+  const f = fixture(async (method) => {
+    if (method === 'signIn') return { ok: true, operationId: 'attempt' };
+    if (method === 'events') return { cursor: events.length, events };
+    if (method === 'operation') return { id: 'newer', status: 'running' };
+  });
+  events = [{ id: 1, channel: 'sign-in-operation', payload: { id: 'older', status: 'failed', text: 'Antigo' } }];
+  const pending = f.api.signIn('account', 'lol');
+  await flush();
+  assert.deepEqual(await pending, { ok: false, cancelled: false, unknown: true });
+  f.unload();
+});
+
+test('a stale event from an older operation does not end the current wait', async () => {
+  let events = [{ id: 1, channel: 'sign-in-operation', payload: { id: 'older', status: 'failed', text: 'Antigo' } }];
+  let operation = { id: 'attempt', status: 'running' };
+  const f = fixture(async (method) => {
+    if (method === 'signIn') return { ok: true, operationId: 'attempt' };
+    if (method === 'events') return { cursor: events.length, events };
+    if (method === 'operation') return operation;
+  });
+  let resolved = false;
+  const pending = f.api.signIn('account', 'lol').then((value) => { resolved = true; return value; });
+  await f.tick();
+  assert.equal(resolved, false);
+  operation = { id: 'attempt', status: 'failed' };
+  await f.tick();
+  assert.deepEqual(await pending, { ok: false, error: '', cancelled: false });
+  f.unload();
+});
+
+test('the preload writes no screen text of its own', () => {
+  const fs = require('node:fs');
+  const source = fs.readFileSync(require.resolve('../../../src/integration/manager/manager-preload'), 'utf8');
+  assert.equal(/error: '[A-Za-z]/.test(source), false);
+  for (const text of ['taking longer', 'did not finish', 'did not accept', 'was closed']) assert.equal(source.includes(text), false, text);
+  assert.equal(source.includes('signInTimeoutMs'), false);
 });
 
 test('a hidden view stops asking for events unless a sign-in is waiting and asks right away when it shows again', async () => {

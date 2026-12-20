@@ -1,7 +1,10 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use eclipse::riot::riot_authentication::{AuthKind, AuthOutcome, AuthState, ChallengeSource, Credentials, RiotAuthentication, AUTHENTICATION as AUTH, AUTHORIZATION, BLOCKING_SESSION_STATES, COMPLETE, LEGACY_SESSION, NON_BLOCKING_SESSION_STATES, PLAYER_SESSION, START};
+use eclipse::riot::riot_authentication::{
+    session_group, AuthKind, AuthOutcome, AuthState, ChallengeSource, Credentials, RiotAuthentication, SessionGroup, AUTHENTICATION as AUTH, AUTHORIZATION, BLOCKING_SESSION_STATES, COMPLETE, LEGACY_SESSION,
+    NON_BLOCKING_SESSION_STATES, PLAYER_SESSION, SESSION_GROUPS, START,
+};
 use eclipse::riot::{Cancel, Response, RiotError, RiotResult};
 use serde_json::{json, Value};
 
@@ -500,4 +503,56 @@ fn the_non_blocking_player_session_states_are_the_31_lowercase_names_kept_from_t
     names.sort_unstable();
     names.dedup();
     assert_eq!(names.len(), 31);
+}
+
+#[test]
+fn a_2fa_or_an_explicit_error_wins_over_the_captcha_object_of_the_same_answer() {
+    let captcha = json!({ "type": "hcaptcha", "data": "private-challenge" });
+    for (raw, expected) in [
+        (json!({ "type": "multifactor", "captcha": captcha.clone(), "email": "private@example.invalid" }), AuthState::of(AuthKind::Multifactor)),
+        (json!({ "type": "error", "captcha": captcha.clone() }), AuthState::failed(AuthKind::Error, "authentication_error")),
+        (json!({ "type": "auth", "error": "auth_failure", "captcha": captcha.clone() }), AuthState::failed(AuthKind::Error, "auth_failure")),
+        (json!({ "type": "auth", "error": "rate_limited", "captcha": captcha.clone() }), AuthState::failed(AuthKind::Error, "rate_limited")),
+        (json!({ "type": "auth", "error": "captcha_not_allowed", "captcha": captcha.clone() }), AuthState::failed(AuthKind::Challenge, "captcha_not_allowed")),
+    ] {
+        let f = fixture(vec![ok(raw.clone())]);
+        assert_eq!(f.service.session_state(None).unwrap(), Some(expected), "{raw}");
+        assert_eq!(f.routes(), routes(&[("GET", AUTH)]), "{raw}");
+    }
+    let f = fixture(vec![ok(json!({ "type": "multifactor", "captcha": captcha })), ok(json!({ "type": "authorization" }))]);
+    assert_eq!(f.service.session_state(None).unwrap(), Some(AuthState::of(AuthKind::Multifactor)));
+    assert_eq!(f.routes().len(), 1);
+}
+
+#[test]
+fn every_blocking_player_session_state_belongs_to_exactly_one_group_and_only_the_group_code_leaves() {
+    for name in BLOCKING_SESSION_STATES {
+        let groups = SESSION_GROUPS.iter().filter(|(_, states)| states.contains(&name)).count();
+        assert_eq!(groups, 1, "{name}");
+        assert!(session_group(name).is_some(), "{name}");
+        assert_eq!(ChallengeSource::PlayerSession(name).session_group(), session_group(name));
+    }
+    let grouped: usize = SESSION_GROUPS.iter().map(|(_, states)| states.len()).sum();
+    assert_eq!(grouped, BLOCKING_SESSION_STATES.len());
+    for name in NON_BLOCKING_SESSION_STATES.iter().chain(["other", "pendingmultifactor", ""].iter()) {
+        assert_eq!(session_group(name), None, "{name}");
+    }
+    assert_eq!(ChallengeSource::Captcha("hcaptcha").session_group(), None);
+    assert_eq!(ChallengeSource::AuthenticatorType.session_group(), None);
+    let codes: Vec<&str> = SESSION_GROUPS.iter().map(|(group, _)| group.code()).collect();
+    assert_eq!(codes, ["terms", "riot_id", "region", "verification", "restricted", "finish"]);
+    for (login_state, group) in [
+        ("PendingEulaAcceptance", SessionGroup::Terms),
+        ("PendingConsent", SessionGroup::Terms),
+        ("PendingRiotID", SessionGroup::RiotId),
+        ("PendingLolRegionSelection", SessionGroup::Region),
+        ("PendingAgeVerification", SessionGroup::Verification),
+        ("GamePlayRestricted", SessionGroup::Restricted),
+        ("MultifactorChallengeDenied", SessionGroup::Restricted),
+        ("ReauthenticationRequired", SessionGroup::Finish),
+    ] {
+        let state = player_state(login_state).unwrap().unwrap();
+        assert_eq!(state.source.and_then(ChallengeSource::session_group), Some(group), "{login_state}");
+    }
+    assert_eq!(player_state("SomethingNew").unwrap().unwrap().source.and_then(ChallengeSource::session_group), None);
 }

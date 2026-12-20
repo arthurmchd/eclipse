@@ -7,14 +7,15 @@ use std::time::{Duration, SystemTime};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use eclipse::platform::windows::login_form::{AutomationMiss, FillFailure, FillReport, InputMethod, LoginForm, Remember};
+use eclipse::application::language::localize;
+use eclipse::platform::windows::login_form::{form_check_line, AutomationMiss, FillFailure, FillReport, FormCheck, InputMethod, LoginForm, Remember};
 use eclipse::riot::riot_client::{
-    authorization_of, close_everything, detect_client_path_with, fill_error, fill_error_for, fill_login_form, has_persisted_login, lockfile_change, persisted_riot_id, persisted_subject,
+    authorization_of, close_everything, detect_client_path_with, fill_error, fill_failure_lines, fill_login_form, has_persisted_login, lockfile_change, persisted_riot_id, persisted_subject,
     replace_file_with, report_lines, request_launch, running_games_in, settings_change, skip_stay_signed_in_notice, start_client, strip_persisted_login, taskkill_args, CloseIo, DiskFiles, SettingsFiles, StartIo, FALLBACK_CLIENT, QUIT,
-    STAY_SIGNED_IN_NOTICE,
+    STAY_SIGNED_IN_NOTICE, FORM_NOT_READY, FORM_NOT_READY_CODE,
 };
 use eclipse::riot::riot_state::RiotProbe;
-use eclipse::riot::riot_version::{RiotVersion, NEWER_RIOT};
+use eclipse::riot::riot_version::RiotVersion;
 use eclipse::riot::sign_in_flow::{LaunchAnswer, TypeRequest};
 use eclipse::riot::{AccountState, Cancel, Response, RiotError, RiotId, RiotResult, RunningGames};
 use serde_json::{json, Value};
@@ -667,14 +668,17 @@ fn a_filled_form_reports_how_it_was_filled_and_the_box_and_failures_become_fixed
     let codes: Vec<&str> = [AutomationMiss::NoProcess, AutomationMiss::NoFields, AutomationMiss::NotSettled, AutomationMiss::Failed].into_iter().map(AutomationMiss::code).collect();
     assert_eq!(codes, ["process", "fields", "settle", "error"]);
     let cases = [
-        (FillFailure::WindowNotFound, "The Riot Client window did not open"),
-        (FillFailure::FormNotReady, "The Riot Client sign-in screen did not load. Finish signing in there"),
-        (FillFailure::InputFailed, "Riot Client sign-in form failed: input-failed"),
-        (FillFailure::InvalidCredentials, "Riot Client sign-in form failed: invalid-credentials"),
-        (FillFailure::Failed, "Riot Client sign-in form failed: window-script-failed"),
+        (FillFailure::WindowNotFound, "The Riot window did not appear within 1 minute. Open the Riot Client and sign in there"),
+        (FillFailure::FormNotReady, "The Riot sign-in screen was not ready within 1 minute. Finish the sign-in in the Riot window"),
+        (FillFailure::InputFailed, "Eclipse could not type in the Riot sign-in form because its window closed or changed. Try again"),
+        (FillFailure::InvalidCredentials, "Check the username and password saved in this account"),
+        (FillFailure::Failed, "Filling in the sign-in failed. Try again"),
     ];
     for (failure, message) in cases {
-        assert_eq!(fill_error(failure).message, message);
+        let error = fill_error(failure);
+        assert_eq!(error.message, message);
+        assert!(!error.message.contains(failure.code()));
+        assert_ne!(localize(message, Some("pt")), message);
     }
     assert!(fill_error(FillFailure::Cancelled).is_cancelled());
 }
@@ -682,6 +686,7 @@ fn a_filled_form_reports_how_it_was_filled_and_the_box_and_failures_become_fixed
 struct Form {
     answer: Result<FillReport, FillFailure>,
     calls: std::sync::Mutex<Vec<(String, String, bool)>>,
+    seen: Option<FormCheck>,
 }
 
 impl LoginForm for Form {
@@ -689,10 +694,14 @@ impl LoginForm for Form {
         self.calls.lock().unwrap().push((username.to_string(), password.to_string(), remember));
         self.answer
     }
+
+    fn check(&self) -> Option<FormCheck> {
+        self.seen
+    }
 }
 
 fn form(answer: Result<FillReport, FillFailure>) -> Form {
-    Form { answer, calls: Default::default() }
+    Form { answer, calls: Default::default(), seen: None }
 }
 
 fn typed() -> TypeRequest {
@@ -718,19 +727,21 @@ fn the_credentials_go_straight_to_the_native_form_and_a_cancelled_sign_in_never_
 }
 
 #[test]
-fn a_form_that_fails_on_a_riot_newer_than_the_last_tested_says_so_and_names_its_version() {
+fn a_form_that_fails_on_a_riot_newer_than_the_last_tested_never_blames_the_version_on_screen_and_notes_it_in_the_log() {
     let newer = Some(RiotVersion([144, 0, 2, 7]));
-    let message = format!("{NEWER_RIOT}144");
-    assert_eq!(fill_error_for(FillFailure::FormNotReady, newer).message, message);
-    assert_eq!(fill_error_for(FillFailure::InputFailed, newer).message, message);
-    assert_eq!(fill_error_for(FillFailure::FormNotReady, Some(RiotVersion([143, 0, 0, 0]))).message, "The Riot Client sign-in screen did not load. Finish signing in there");
-    assert_eq!(fill_error_for(FillFailure::WindowNotFound, newer).message, "The Riot Client window did not open");
-    assert!(fill_error_for(FillFailure::Cancelled, newer).is_cancelled());
+    let note = "the form failed on Riot Client 144, newer than the last tested (143)";
+    assert_eq!(fill_failure_lines(FillFailure::FormNotReady, newer), ["sign-in form failed: form-not-ready", note]);
+    assert_eq!(fill_failure_lines(FillFailure::InputFailed, newer), ["sign-in form failed: input-failed", note]);
+    assert_eq!(fill_failure_lines(FillFailure::FormNotReady, Some(RiotVersion([143, 0, 0, 0]))), ["sign-in form failed: form-not-ready"]);
+    assert_eq!(fill_failure_lines(FillFailure::WindowNotFound, newer), ["sign-in form failed: window-not-found"]);
+    assert!(fill_failure_lines(FillFailure::Cancelled, newer).is_empty());
     let failing = form(Err(FillFailure::FormNotReady));
     let lines = RefCell::new(Vec::<String>::new());
     let log = |line: &str| lines.borrow_mut().push(line.to_string());
-    assert_eq!(fill_login_form(&failing, &typed(), newer, None, &log).unwrap_err().message, message);
-    assert_eq!(*lines.borrow(), ["Riot Client 144.0.2.7 (newer than the last tested, 143)"]);
+    let error = fill_login_form(&failing, &typed(), newer, None, &log).unwrap_err();
+    assert_eq!(error.message, fill_error(FillFailure::FormNotReady).message);
+    assert!(!error.message.contains("144") && !error.message.contains("version"));
+    assert_eq!(*lines.borrow(), ["Riot Client 144.0.2.7 (newer than the last tested, 143)", "sign-in form failed: form-not-ready", note]);
 }
 
 #[test]
@@ -748,4 +759,27 @@ fn the_riot_stay_signed_in_notice_is_marked_as_seen_before_the_form_so_it_never_
     skip_stay_signed_in_notice(refused.as_ref(), &log);
     assert_eq!(refused.routes().len(), 2);
     assert_eq!(*lines.borrow(), ["marked the Riot stay signed in notice as seen", "could not mark the Riot stay signed in notice as seen"]);
+}
+
+#[test]
+fn a_form_that_never_got_ready_logs_what_eclipse_saw_and_carries_a_code_the_flow_can_act_on() {
+    let check = FormCheck { window: true, ready: false, fields: true, remember: Remember::Unknown };
+    assert_eq!(form_check_line(check), "sign-in form check: window yes, colors no, fields yes, stay signed in unknown");
+    let mut failing = form(Err(FillFailure::FormNotReady));
+    failing.seen = Some(check);
+    let lines = RefCell::new(Vec::<String>::new());
+    let log = |line: &str| lines.borrow_mut().push(line.to_string());
+    let error = fill_login_form(&failing, &typed(), Some(RiotVersion([144, 0, 3, 5424])), None, &log).unwrap_err();
+    assert_eq!(error.code.as_deref(), Some(FORM_NOT_READY_CODE));
+    assert_eq!(error.message, FORM_NOT_READY);
+    assert_eq!(lines.borrow().last().unwrap(), "sign-in form check: window yes, colors no, fields yes, stay signed in unknown");
+    for other in [FillFailure::WindowNotFound, FillFailure::InputFailed, FillFailure::Failed] {
+        let mut failing = form(Err(other));
+        failing.seen = Some(check);
+        let lines = RefCell::new(Vec::<String>::new());
+        let log = |line: &str| lines.borrow_mut().push(line.to_string());
+        let error = fill_login_form(&failing, &typed(), None, None, &log).unwrap_err();
+        assert_eq!(error.code, None, "{}", other.code());
+        assert!(!lines.borrow().iter().any(|line| line.starts_with("sign-in form check")), "{}", other.code());
+    }
 }

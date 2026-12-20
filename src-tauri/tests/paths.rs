@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use bundle::{bundled_files, same_file};
-use eclipse::paths::{data_dir_from, project_root, root_from};
+use eclipse::paths::{data_dir_from, project_root, root_from, tft_log_from};
 
 #[test]
 fn a_development_build_only_runs_on_a_data_folder_chosen_by_hand_and_the_installed_app_always_uses_the_real_one() {
@@ -52,3 +52,12 @@ fn the_setup_carries_no_script_and_the_app_never_starts_powershell() {
         }
     }
 }
+
+#[test]
+fn the_tft_log_is_under_the_local_app_data_folder_and_needs_an_absolute_one() {
+    assert_eq!(tft_log_from(Some("C:/Users/x/AppData/Local".into())), Some(PathBuf::from("C:/Users/x/AppData/Local").join("TFT").join("Saved").join("Logs").join("TFT.log")));
+    assert_eq!(tft_log_from(Some("relative".into())), None);
+    assert_eq!(tft_log_from(Some("".into())), None);
+    assert_eq!(tft_log_from(None), None);
+}
+

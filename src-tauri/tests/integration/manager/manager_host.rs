@@ -1,11 +1,20 @@
 use std::sync::{Arc, Mutex};
 
-use eclipse::integration::manager::manager_host::{bridge_script, trusted, Caller, ManagerHost, COMMAND, FAILED, INVALID, UNTRUSTED};
+use eclipse::application::app_ports::UPDATING;
+use eclipse::application::language::localize;
+use eclipse::application::manager_service::{arity, ACCOUNT_BUSY, DUPLICATE};
+use eclipse::application::sign_in_service::ALREADY_RUNNING;
+use eclipse::integration::manager::manager_host::{bridge_script, public_failure, trusted, Caller, ManagerHost, COMMAND, FAILED, INVALID, METHODS, SAFE_FAILURES, UNTRUSTED};
+use regex::Regex;
 use serde_json::{json, Value};
 
 type Calls = Arc<Mutex<Vec<(String, Vec<Value>)>>>;
 
 fn host(answer: Result<Value, String>) -> (ManagerHost, Calls, Arc<Mutex<Vec<String>>>) {
+    host_in(answer, "en")
+}
+
+fn host_in(answer: Result<Value, String>, language: &'static str) -> (ManagerHost, Calls, Arc<Mutex<Vec<String>>>) {
     let calls: Calls = Arc::default();
     let actions: Arc<Mutex<Vec<String>>> = Arc::default();
     let (recorded, done) = (calls.clone(), actions.clone());
@@ -18,6 +27,7 @@ fn host(answer: Result<Value, String>) -> (ManagerHost, Calls, Arc<Mutex<Vec<Str
             done.lock().unwrap().push(action.to_string());
             action == "minimize"
         }),
+        Box::new(move || language),
     );
     (host, calls, actions)
 }
@@ -77,6 +87,53 @@ fn service_failures_are_generic_and_cannot_echo_credentials_into_the_page() {
     let error = host.invoke(&CARDS, "init", &json!([])).unwrap_err();
     assert_eq!(error, FAILED);
     assert!(!error.contains("synthetic-private-token"));
+    for unknown in ["Access is denied. (os error 5)", "Line 2: synthetic-private-token", "Line x: This account is already in Eclipse", "Line 1234: This account is already in Eclipse", "Invalid setting", "Unknown account command", &format!("{ALREADY_RUNNING} synthetic-user"), ""] {
+        let (host, _, _) = host_in(Err(unknown.to_string()), "pt");
+        let error = host.invoke(&CARDS, "init", &json!([])).unwrap_err();
+        assert_eq!(error, "O Eclipse não conseguiu concluir a ação. Tente de novo", "{unknown}");
+    }
+}
+
+#[test]
+fn known_service_failures_pass_through_in_the_user_language() {
+    let (host, _, _) = host_in(Err(ACCOUNT_BUSY.into()), "pt");
+    assert_eq!(host.invoke(&CARDS, "saveAccount", &json!([{}])), Err("Espere o login terminar para mudar esta conta".to_string()));
+    let (host, _, _) = host_in(Err(ACCOUNT_BUSY.into()), "en");
+    assert_eq!(host.invoke(&CARDS, "saveAccount", &json!([{}])), Err(ACCOUNT_BUSY.to_string()));
+    let (host, _, _) = host_in(Err(format!("Line 3: {DUPLICATE}")), "pt");
+    assert_eq!(host.invoke(&CARDS, "addAccounts", &json!([[]])), Err("Linha 3: Esta conta já está no Eclipse".to_string()));
+    let (host, _, _) = host_in(Err(format!("Line 3: {DUPLICATE}")), "en");
+    assert_eq!(host.invoke(&CARDS, "addAccounts", &json!([[]])), Err(format!("Line 3: {DUPLICATE}")));
+    for message in SAFE_FAILURES {
+        let portuguese = public_failure(message, Some("pt"));
+        assert_ne!(portuguese, message, "{message}");
+        assert_eq!(portuguese, localize(message, Some("pt")));
+        assert_eq!(public_failure(message, Some("en")), message);
+        assert!(message.len() < 80 && !message.contains('{') && !message.contains(':'), "{message}");
+    }
+    assert!(SAFE_FAILURES.contains(&UPDATING) && SAFE_FAILURES.contains(&ALREADY_RUNNING));
+    let (host, _, _) = host_in(Ok(json!(true)), "pt");
+    assert_eq!(host.invoke(&CARDS, "readPassword", &json!([])), Err(localize(INVALID, Some("pt"))));
+    assert_ne!(localize(INVALID, Some("pt")), INVALID);
+    assert_ne!(localize(UNTRUSTED, Some("pt")), UNTRUSTED);
+    assert_ne!(localize(FAILED, Some("pt")), FAILED);
+}
+
+#[test]
+fn every_method_the_cards_preload_calls_is_allowed_by_the_host_and_known_by_the_service() {
+    let preload = include_str!("../../../../src/integration/manager/manager-preload.js");
+    let called: Vec<String> = Regex::new(r"invoke\('([A-Za-z]+)'").unwrap().captures_iter(preload).map(|found| found[1].to_string()).collect();
+    assert!(called.len() >= 15, "{called:?}");
+    assert!(called.iter().any(|method| method == "installUpdate"));
+    for method in &called {
+        assert!(method == "windowAction" || METHODS.contains(&method.as_str()), "{method}");
+    }
+    let (host, calls, _) = host(Ok(json!({ "ok": true })));
+    assert_eq!(host.invoke(&CARDS, "installUpdate", &json!([])), Ok(json!({ "ok": true })));
+    assert_eq!(*calls.lock().unwrap(), [("installUpdate".to_string(), Vec::new())]);
+    for method in METHODS {
+        assert!(arity(method).is_some(), "{method}");
+    }
 }
 
 #[test]

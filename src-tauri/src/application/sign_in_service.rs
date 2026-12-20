@@ -5,10 +5,11 @@ use serde_json::{json, Map, Value};
 use super::store::{account_riot_id, client_path, now_iso, stay_signed_in, ServiceStore};
 use super::timers::Timers;
 use crate::riot::riot_client::RiotClient;
-use crate::riot::sign_in_flow::{Account, Closed, SignInOutcome, SignInRequest, StatusDetails, Step, GAMES};
+use crate::riot::sign_in_flow::{Account, Attention, Closed, SignInOutcome, SignInRequest, StatusDetails, Step, GAMES};
 use crate::riot::{Cancel, RiotError, RiotResult, CANCELLED};
 
 pub const ALREADY_RUNNING: &str = "A sign-in is already in progress";
+pub const NO_CREDENTIALS: &str = "Add the username and password first";
 pub const CANCELLING: &str = "Cancelling…";
 pub const CREDENTIALS_CHANGED: &str = "Account credentials changed. Start sign-in again";
 pub const KEEP_LEAVING_FAILED: &str = "Could not keep the session of the account that was signed in. Try Play again";
@@ -59,6 +60,7 @@ struct Operation {
     status: &'static str,
     text: String,
     needs_attention: bool,
+    attention_reason: Option<&'static str>,
     native_client: bool,
     signed_in: bool,
     step: &'static str,
@@ -142,12 +144,17 @@ impl SignInService {
 
     pub fn cancel(&self) -> Value {
         let mut state = self.inner.state.lock().unwrap();
+        let done = state.operation.as_ref().is_some_and(|operation| operation.status == "running" && operation.step == Step::Done.code());
+        if done {
+            return json!({ "ok": true });
+        }
         if let Some(cancel) = state.cancel.as_ref() {
             cancel.cancel();
         }
         let snapshot = state.operation.as_mut().filter(|operation| operation.status == "running").map(|operation| {
             operation.text = CANCELLING.into();
             operation.needs_attention = false;
+            operation.attention_reason = None;
             operation.clone()
         });
         drop(state);
@@ -181,7 +188,7 @@ impl SignInService {
         }
         let account = self.inner.store.account(id).ok_or("Account not found")?;
         if !filled(account.get("username")) || !filled(account.get("password")) {
-            return Err("Add the username and password first".into());
+            return Err(NO_CREDENTIALS.into());
         }
         Ok(account)
     }
@@ -199,6 +206,7 @@ impl SignInService {
             status: "running",
             text: "Preparing sign-in…".into(),
             needs_attention: false,
+            attention_reason: None,
             native_client: false,
             signed_in: false,
             step: Step::Prepare.code(),
@@ -242,6 +250,7 @@ impl Inner {
             "status": operation.status,
             "text": self.say(&operation.text),
             "needsAttention": operation.needs_attention,
+            "attentionReason": operation.attention_reason,
             "nativeClient": operation.native_client,
             "signedIn": operation.signed_in,
             "step": operation.step,
@@ -281,13 +290,14 @@ impl Inner {
         };
         operation.text = public.clone();
         operation.needs_attention = details.needs_attention;
+        operation.attention_reason = details.reason.map(Attention::code);
         operation.native_client = details.native_client;
         operation.signed_in = operation.signed_in || details.signed_in;
         operation.step = details.step.code();
         let snapshot = operation.clone();
         drop(state);
         (self.observers.log)(&public);
-        (self.observers.status)(&json!({ "id": attempt.account_id, "text": self.say(&public), "needsAttention": snapshot.needs_attention, "nativeClient": snapshot.native_client }));
+        (self.observers.status)(&json!({ "id": attempt.account_id, "text": self.say(&public), "needsAttention": snapshot.needs_attention, "attentionReason": snapshot.attention_reason, "nativeClient": snapshot.native_client }));
         (self.observers.operation_updated)(&self.shown(&snapshot));
     }
 
@@ -336,14 +346,18 @@ impl Inner {
             cancel: Some(cancel),
         };
         let result = self.riot.sign_in(&request)?;
-        if result.session_rejected && self.exists(attempt) {
-            self.store.forget_session(id).map_err(RiotError::new)?;
+        if result.session_rejected && self.exists(attempt) && self.store.forget_session(id).is_err() {
+            self.write_log(attempt, "could not forget the rejected session after the sign-in");
         }
         if let Some(session) = result.session.as_deref().filter(|_| self.exists(attempt)) {
-            self.store.save_session(id, session).map_err(RiotError::new)?;
+            if self.store.save_session(id, session).is_err() {
+                self.write_log(attempt, "could not save the session after the sign-in");
+            }
         }
         if self.exists(attempt) {
-            self.store.set_current_account(id).map_err(RiotError::new)?;
+            if self.store.set_current_account(id).is_err() {
+                self.write_log(attempt, "could not mark the account as current after the sign-in");
+            }
             let mut fields = Map::new();
             if result.game_started || (attempt.game == "riot" && result.client_opened) {
                 let count = self.store.account(id).and_then(|account| account.get("signInCount").and_then(Value::as_u64)).unwrap_or(0);
@@ -357,8 +371,10 @@ impl Inner {
                 fields.insert("gameName".into(), Value::String(riot_id.game_name.clone()));
                 fields.insert("tagLine".into(), Value::String(riot_id.tag_line.clone()));
             }
-            if let Some(updated) = self.store.update_account_fields(id, fields).map_err(RiotError::new)? {
-                (self.observers.account_updated)(&updated);
+            match self.store.update_account_fields(id, fields) {
+                Ok(Some(updated)) => (self.observers.account_updated)(&updated),
+                Ok(None) => {}
+                Err(_) => self.write_log(attempt, "could not update the account after the sign-in"),
             }
         }
         let client_only = attempt.game == "riot" && result.client_opened;
@@ -400,6 +416,7 @@ impl Inner {
                     operation.status = status;
                     operation.cancelled = Some(cancelled);
                     operation.needs_attention = !cancelled && error.needs_attention;
+                    operation.attention_reason = if operation.needs_attention { error.attention } else { None };
                     operation.native_client = !cancelled && error.needs_attention && error.native_client;
                     operation.text = if cancelled { CANCELLED.into() } else { message.clone() };
                     operation.error = Some(message);
@@ -414,6 +431,7 @@ impl Inner {
             finish(operation);
             if operation.status != "failed" {
                 operation.needs_attention = false;
+                operation.attention_reason = None;
                 operation.native_client = false;
             }
             operation.finished_at = Some(now_iso());

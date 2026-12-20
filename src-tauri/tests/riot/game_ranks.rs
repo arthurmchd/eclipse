@@ -2,11 +2,12 @@ use std::cell::RefCell;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use eclipse::integration::backend::Backend;
-use eclipse::riot::game_ranks::{background_skin, champion_route, chosen_banner, chosen_companion, inventory_banner, skin_splash, league_banner, league_border, league_folders_with, parse_league, parse_valorant, prestige_theme, read_league_lockfile_with, val_tier_name, GameRanks};
+use eclipse::riot::game_ranks::{background_skin, champion_route, chosen_banner, companion_icon, inventory_banner, skin_splash, league_banner, league_border, league_folders_with, parse_league, parse_valorant, prestige_theme, read_league_lockfile_with, read_tail, tft_tactician, val_tier_name, GameRanks, MAX_TFT_LOG};
 use eclipse::riot::{RiotError, RiotId};
 use serde_json::{json, Map, Value};
 
@@ -165,7 +166,7 @@ fn the_reader_only_sends_get_requests_stops_at_the_first_failing_answer_and_read
     assert_eq!(ranks.league().unwrap().lol.unwrap()["solo"]["tier"], "GOLD");
     assert_eq!(ranks.valorant().unwrap().val.unwrap()["tierName"], "Silver 1");
     assert!(league.routes().iter().chain(riot.routes().iter()).all(|(method, _)| method == "GET"));
-    assert_eq!(league.routes().len() + riot.routes().len(), 7);
+    assert_eq!(league.routes().len() + riot.routes().len(), 6);
     assert!(ranks.league().unwrap().lol.unwrap().get("border").is_none());
 
     let league = answering(map(json!({ "/lol-summoner/v1/current-summoner": { "status": 404, "json": { "message": "nope" } } })));
@@ -241,7 +242,7 @@ fn the_league_reading_carries_the_equipped_border_with_one_more_get() {
     assert_eq!(lol["border"], json!({ "kind": "level", "theme": 9 }));
     assert_eq!(lol["banner"], json!("default"));
     assert!(league.routes().iter().all(|(method, _)| method == "GET"));
-    assert_eq!(league.routes().len(), 6);
+    assert_eq!(league.routes().len(), 5);
     assert!(lol.get("splash").is_none() && lol.get("companion").is_none());
 }
 
@@ -295,15 +296,15 @@ fn the_league_reading_asks_for_the_banner_inventory_only_when_a_custom_banner_is
     }));
     let custom = answering(routes(json!({ "overallChallengeLevel": "GOLD", "bannerId": "7" })));
     assert_eq!(GameRanks::new(custom.clone(), answering(Map::new())).league().unwrap().lol.unwrap()["banner"], json!("worlds2026_banner"));
-    assert_eq!(custom.routes().len(), 7);
+    assert_eq!(custom.routes().len(), 6);
     assert!(custom.routes().iter().all(|(method, _)| method == "GET"));
     let rank = answering(routes(json!({ "overallChallengeLevel": "GOLD", "bannerId": "2" })));
     assert_eq!(GameRanks::new(rank.clone(), answering(Map::new())).league().unwrap().lol.unwrap()["banner"], json!("silver"));
-    assert_eq!(rank.routes().len(), 6);
+    assert_eq!(rank.routes().len(), 5);
 }
 
 #[test]
-fn the_league_reading_carries_the_profile_splash_and_the_tft_companion_with_get_only() {
+fn the_league_reading_carries_the_profile_splash_but_no_longer_asks_the_league_client_for_the_tft_companion() {
     let league = answering(map(json!({
         "/lol-summoner/v1/current-summoner": { "status": 200, "json": summoner() },
         "/lol-ranked/v1/current-ranked-stats": { "status": 200, "json": ranked() },
@@ -312,12 +313,12 @@ fn the_league_reading_carries_the_profile_splash_and_the_tft_companion_with_get_
             { "id": 103000, "splashPath": "/lol-game-data/assets/ASSETS/Characters/Ahri/Skins/Base/Images/ahri_splash_centered_0.jpg" },
             { "id": 103001, "splashPath": "/lol-game-data/assets/ASSETS/Characters/Ahri/Skins/Skin01/Images/ahri_splash_centered_1.jpg" },
         ] } },
-        "/lol-cosmetics/v1/inventories/tft/companions": { "status": 200, "json": { "selectedLoadoutItem": { "loadoutsIcon": "/lol-game-data/assets/ASSETS/Loadouts/Companions/Tooltip_ChibiAhri_Base_Classic_Tier1.png" } } },
     })));
     let lol = GameRanks::new(league.clone(), answering(Map::new())).league().unwrap().lol.unwrap();
     assert_eq!(lol["splash"], json!("characters/ahri/skins/skin01/images/ahri_splash_centered_1.jpg"));
-    assert_eq!(lol["companion"], json!("tooltip_chibiahri_base_classic_tier1"));
+    assert!(lol.get("companion").is_none());
     assert!(league.routes().iter().all(|(method, _)| method == "GET"));
+    assert!(!league.routes().iter().any(|(_, path)| path.contains("cosmetics")));
 }
 
 #[test]
@@ -333,7 +334,56 @@ fn only_a_known_skin_with_a_game_data_splash_path_and_a_known_companion_path_are
     }
     assert_eq!(skin_splash(&champion("/lol-game-data/assets/ASSETS/Characters/Ahri/Skins/Base/Images/ahri_splash_centered_0.jpg"), 103001), None);
     assert_eq!(skin_splash(&json!({ "skins": "x" }), 103000), None);
-    for odd in [json!({}), json!({ "selectedLoadoutItem": { "loadoutsIcon": "https://evil.example/x.png" } }), json!({ "selectedLoadoutItem": { "loadoutsIcon": "/lol-game-data/assets/ASSETS/Loadouts/Companions/../x.png" } }), json!({ "selectedLoadoutItem": { "loadoutsIcon": 5 } })] {
-        assert_eq!(chosen_companion(&odd), None);
+    assert_eq!(companion_icon("/lol-game-data/assets/ASSETS/Loadouts/Companions/Tooltip_ChibiZed_Base_Classic_Tier1.png"), Some("tooltip_chibized_base_classic_tier1".into()));
+    for odd in ["https://evil.example/x.png", "/lol-game-data/assets/ASSETS/Loadouts/Companions/../x.png", "/lol-game-data/assets/ASSETS/Characters/PetChibiAurora/Tooltip_ChibiAurora_Base_Classic_Tier1.CHIBI_Aurora_Base.png", ""] {
+        assert_eq!(companion_icon(odd), None);
     }
 }
+
+const OWN: &str = "AAAAAAAA-1111-2222-3333-444444444444";
+const OTHER: &str = "bbbbbbbb-1111-2222-3333-444444444444";
+const ZED: &str = "0F7D0000-1111-2222-3333-444444444444";
+const RIVER: &str = "1e1e0000-1111-2222-3333-444444444444";
+
+fn party_line(puuid: &str, tactician: &str) -> String {
+    format!(r#"[2026.12.17-17.01.51:401][  0]LogParties: party {{"players":[{{"puuid":"{puuid}","platformId":"BR1","ready":true,"partyProduct":"tft","role":"LEADER","metadata":{{"memberData":{{"TFT.Tactician":"{tactician}","TFTPlayerAliasId":"x"}}}}}}],"chat":{{"jid":"x","mucJwtDto":{{"jwt":"secret"}}}}}}"#)
+}
+
+#[test]
+fn the_tft_log_gives_the_last_little_legend_of_the_signed_in_account_and_nothing_else() {
+    let own = OWN.to_lowercase();
+    let log = [party_line(OTHER, RIVER), party_line(OWN, RIVER), "noise TFT.Tactician without a party".into(), party_line(OWN, ZED), party_line(OTHER, RIVER)].join("\n");
+    assert_eq!(tft_tactician(&log, &own), Some(ZED.to_lowercase()));
+    assert_eq!(tft_tactician(&log, OTHER), Some(RIVER.to_lowercase()));
+    let escaped = party_line(OWN, ZED).replace('"', "\\\"");
+    assert_eq!(tft_tactician(&escaped, OWN), Some(ZED.to_lowercase()));
+    assert_eq!(tft_tactician(&party_line(OWN, "not-a-content-id"), OWN), None);
+    assert_eq!(tft_tactician(&party_line(OWN, ZED), "cccccccc-1111-2222-3333-444444444444"), None);
+    assert_eq!(tft_tactician(r#"{"puuid":"aaaaaaaa-1111-2222-3333-444444444444","metadata":{"memberData":{"TFT.Other":"x"}}}"#, OWN), None);
+    assert_eq!(tft_tactician("", OWN), None);
+}
+
+#[test]
+fn the_tft_reading_pairs_the_riot_client_session_with_the_log_and_only_sends_get_requests() {
+    let riot = answering(map(json!({ "/chat/v1/session": { "status": 200, "json": { "puuid": OWN, "game_name": "Synthetic", "game_tag": "TFT" } } })));
+    let ranks = GameRanks::new(answering(Map::new()), riot.clone()).with_tft_log(Arc::new(|| Some(party_line(OWN, ZED))));
+    assert_eq!(ranks.tft(), Some((RiotId::new("Synthetic", "TFT"), ZED.to_lowercase())));
+    assert!(riot.routes().iter().all(|(method, path)| method == "GET" && path == "/chat/v1/session"));
+    let no_log = GameRanks::new(answering(Map::new()), riot.clone()).with_tft_log(Arc::new(|| None));
+    assert_eq!(no_log.tft(), None);
+    let no_session = GameRanks::new(answering(Map::new()), answering(Map::new())).with_tft_log(Arc::new(|| Some(party_line(OWN, ZED))));
+    assert_eq!(no_session.tft(), None);
+}
+
+#[test]
+fn only_the_end_of_a_long_tft_log_is_read() {
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let path = std::env::temp_dir().join(format!("eclipse-tft-log-{stamp}.log"));
+    std::fs::write(&path, "0123456789").unwrap();
+    assert_eq!(read_tail(&path, 4).as_deref(), Some("6789"));
+    assert_eq!(read_tail(&path, 100).as_deref(), Some("0123456789"));
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(read_tail(&path, 4), None);
+    assert_eq!(MAX_TFT_LOG, 16 * 1024 * 1024);
+}
+

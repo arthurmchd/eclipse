@@ -4,6 +4,7 @@ use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
 use serde_json::{json, Map, Value};
 
 use super::opgg;
+use super::rank_api::Refresh;
 use super::store::{ApiKeys, Store};
 use super::timers::Timers;
 
@@ -54,7 +55,7 @@ impl RefreshStore for Mutex<Store> {
     }
 }
 
-pub type AccountRefresh = Box<dyn Fn(&Map<String, Value>, &ApiKeys) -> Map<String, Value> + Send + Sync>;
+pub type AccountRefresh = Box<dyn Fn(&Map<String, Value>, &ApiKeys) -> Refresh + Send + Sync>;
 pub type Publish = Box<dyn Fn(&str, &Value) + Send + Sync>;
 
 pub struct RefreshHooks {
@@ -103,6 +104,7 @@ struct State {
     follow_up: bool,
     timer: Option<u64>,
     quitting: bool,
+    attempted: Option<i64>,
 }
 
 struct Inner {
@@ -122,11 +124,17 @@ fn millis(text: &str) -> Option<i64> {
 
 impl Inner {
     fn next_refresh_ms(&self) -> Option<i64> {
+        let attempted = self.state.lock().unwrap().attempted;
+        self.next_refresh_after(attempted)
+    }
+
+    fn next_refresh_after(&self, attempted: Option<i64>) -> Option<i64> {
         let minutes = self.store.refresh_minutes();
         if minutes <= 0.0 {
             return None;
         }
-        let last = self.store.last_refresh().as_deref().and_then(millis).unwrap_or(0);
+        let attempted = attempted.unwrap_or(0);
+        let last = self.store.last_refresh().as_deref().and_then(millis).unwrap_or(0).max(attempted);
         Some((self.hooks.now)().max(last + (minutes * 60_000.0) as i64))
     }
 
@@ -149,9 +157,7 @@ impl Inner {
         self.progress(0, total);
         let keys = self.store.keys();
         let remote = !keys.riot.is_empty() || !keys.tft.is_empty() || !keys.henrik.is_empty();
-        if !remote {
-            (self.hooks.check_game)();
-        }
+        let mut read = !remote && (self.hooks.check_game)();
         let mut done = 0;
         let mut failed = false;
         let mut from_opgg = Vec::new();
@@ -159,7 +165,9 @@ impl Inner {
             if self.quitting() {
                 break;
             }
-            let fields = (self.hooks.refresh_account)(account, &keys);
+            let refresh = (self.hooks.refresh_account)(account, &keys);
+            read |= refresh.read;
+            let fields = refresh.fields;
             let id = account.get("id").and_then(Value::as_str).unwrap_or_default();
             let opgg = fields.get("stats").and_then(|stats| stats.pointer("/lol/source")).and_then(Value::as_str) == Some(opgg::SOURCE);
             match self.store.update(id, fields) {
@@ -178,8 +186,12 @@ impl Inner {
             done += 1;
             self.progress(done, total);
         }
-        if !failed && ids.is_none() && !self.quitting() && self.store.finished(&iso((self.hooks.now)())).is_err() {
-            failed = true;
+        if !failed && ids.is_none() && !self.quitting() {
+            let now = (self.hooks.now)();
+            self.state.lock().unwrap().attempted = Some(now);
+            if read && self.store.finished(&iso(now)).is_err() {
+                failed = true;
+            }
         }
         if failed {
             self.store.log(FAILED);
@@ -256,7 +268,7 @@ impl Inner {
         if state.quitting {
             return;
         }
-        let next = self.next_refresh_ms();
+        let next = self.next_refresh_after(state.attempted);
         (self.hooks.publish)("next-refresh", &next.map(iso).map(Value::String).unwrap_or(Value::Null));
         if let Some(next) = next {
             let delay = (next - (self.hooks.now)()).max(MIN_DELAY_MS) as u64;

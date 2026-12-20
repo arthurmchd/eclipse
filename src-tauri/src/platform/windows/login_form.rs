@@ -110,6 +110,22 @@ impl FillFailure {
 
 pub trait LoginForm: Send + Sync {
     fn fill(&self, username: &str, password: &str, remember: bool, cancel: Option<&Cancel>) -> Result<FillReport, FillFailure>;
+
+    fn check(&self) -> Option<FormCheck> {
+        None
+    }
+}
+
+fn yes_no(value: bool) -> &'static str {
+    if value {
+        "yes"
+    } else {
+        "no"
+    }
+}
+
+pub fn form_check_line(check: FormCheck) -> String {
+    format!("sign-in form check: window {}, colors {}, fields {}, stay signed in {}", yes_no(check.window), yes_no(check.ready), yes_no(check.fields), check.remember.name())
 }
 
 pub fn valid_credential(text: &str) -> bool {
@@ -518,7 +534,7 @@ fn inspect_on_this_thread() -> FormCheck {
     let ready = shot.as_ref().is_some_and(Shot::ready);
     let remember = shot.map(|shot| remember_state(&shot.remember_samples())).unwrap_or(Remember::Unknown);
     let pids = process_ids(&RIOT_INTERFACE);
-    let fields = ready && !pids.is_empty() && automation::fields_found(window, &pids);
+    let fields = !pids.is_empty() && automation::fields_found(window, &pids);
     FormCheck { window: true, ready, fields, remember }
 }
 
@@ -554,5 +570,9 @@ impl LoginForm for NativeLoginForm {
             Ok(handle) => handle.join().unwrap_or(Err(FillFailure::Failed)),
             Err(_) => Err(FillFailure::Failed),
         }
+    }
+
+    fn check(&self) -> Option<FormCheck> {
+        Some(inspect_form())
     }
 }

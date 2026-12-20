@@ -24,6 +24,7 @@ Lê posição e visibilidade da janela oficial para [[riotOverlay]] e prende a s
 | `read_line(bytes)`, `valid_target(valor)` | funções | Leitura e validação de um retrato |
 | `PANEL_POINT` | constante | `(0.026, 0.5)`, o ponto `PANEL` que o helper lê, para o [[riotOverlay]] deixá-lo descoberto quando cobre a coluna de login ([[ADR-024 Coluna de login coberta durante o login]]). Um teste confere que é o mesmo do helper e do [[loginForm]] |
 | `STALE_MS`, `FOLLOW_FAILED` | constantes | 3 s sem retrato válido escondem a sobreposição; o texto fixo de erro |
+| `FOLLOW_RESTARTING`, `RESTART_DELAYS_MS`, `HEALTHY_MS` | constantes | A linha do log do reinício; as esperas de 2 s, 10 s e 30 s; 60 s rodando zeram as tentativas |
 | `NativeObserver` | struct (`observer_thread.rs`) | O `ObserverSpawn` real: abre a thread `eclipse-riot-observer` e devolve a entrada e o `kill` |
 | `self_test()` | função (`observer_thread.rs`) | O autoteste, com duas janelas próprias fora da tela |
 | `shade`, `box_state`, `command_code`, `corner_size`, `format_target`, `parse_request` | funções puras (`observer_thread.rs`) | Classificação das cores, comandos, cantos, a linha de saída e o pedido |
@@ -33,6 +34,7 @@ A primeira linha da entrada leva só o caminho da instalação, o PID dono, `ove
 
 ## Invariantes e decisões
 
+- **O helper volta sozinho antes de avisar (2026-12-16, [[ADR-058 Avisos só com certeza]]).** O `sign-in.log` real tinha seis "Não foi possível acompanhar a janela da Riot. Reinicie o Eclipse." horas depois do último jogo, com ninguém no PC. Agora, quando o helper termina, transborda, manda uma linha ruim ou não inicia, `fail` esconde a sobreposição, escreve `FOLLOW_RESTARTING` no log (gancho `log` de `ObserverHooks`) e agenda um novo `launch` com o mesmo pedido, depois de 2 s, 10 s e 30 s. Só se a terceira tentativa também cair, `on_error` recebe `FOLLOW_FAILED` e o aviso aparece. Um helper que ficou 60 s de pé zera as tentativas. Cada início tem uma geração: a saída de um helper antigo é ignorada, e o `stop` cancela o reinício agendado. Uma linha ruim encerra a leitura do pedaço na hora.
 - **Erro em inglês.** Uma falha do helper chega ao [[main]] como "Could not follow the Riot window. Restart Eclipse.", que vai em inglês para o `sign-in.log` e traduzida para o balão da bandeja ([[language]]). Até 2026-11-07 o texto era escrito em português.
 
 - **Dono da sobreposição.** Desde 2026-11-04 ([[ADR-012 Sobreposição presa à janela do Riot]]), a cada leitura o helper define a janela da Riot escolhida como dona da janela da sobreposição (`SetWindowLongPtr` com `GWLP_HWNDPARENT`) e confere com `GetWindow(GW_OWNER)`. Antes, confere que a janela da sobreposição pertence ao PID dono; senão encerra com erro. Se o dono não pode ser definido, o helper também encerra com erro e a sobreposição fica oculta. Fechar a janela da Riot só deixa a sobreposição sem dono.
@@ -104,7 +106,7 @@ A primeira linha da entrada leva só o caminho da instalação, o PID dono, `ove
 `src-tauri/tests/platform/windows/riot_window_observer.rs`:
 
 - saída em pedaços, metadados ruins, retrato velho escondendo a sobreposição e o próprio helper encerrado na parada;
-- helper que termina, transborda ou não inicia dando um erro fixo e nenhuma janela;
+- helper que termina, transborda ou não inicia sendo reiniciado com as esperas de `RESTART_DELAYS_MS` e só dando o erro fixo depois da terceira queda; as tentativas zeradas depois de 60 s de pé; a saída de um helper antigo ignorada; o reinício agendado cancelado na parada;
 - identificador da sobreposição só numérico;
 - só `minimize` e `close`, uma linha cada, só com o helper rodando;
 - retrato exigindo `id` numérico, tamanho real e marcas explícitas;

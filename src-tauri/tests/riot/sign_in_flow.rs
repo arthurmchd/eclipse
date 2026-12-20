@@ -3,7 +3,13 @@ use std::rc::Rc;
 
 use eclipse::riot::riot_authentication::{AuthKind, AuthOutcome, AuthState, ChallengeSource, Credentials};
 use eclipse::riot::riot_state::RiotProbe;
-use eclipse::riot::sign_in_flow::{sign_in, Account, Closed, LaunchAnswer, GAME_TERMS, INPUT_METHODS, LAUNCH_REFUSED, SLOW_GAME, SignInIo, SignInOutcome, SignInRequest, StatusDetails, Step, TypeRequest, TERMS_GRACE_MS, TERMS_RETRY_MS};
+use eclipse::riot::riot_authentication::{SessionGroup, BLOCKING_SESSION_STATES};
+use eclipse::riot::riot_client::{FORM_NOT_READY, FORM_NOT_READY_CODE};
+use eclipse::riot::sign_in_flow::{
+    account_action_text, sign_in, Account, Attention, Closed, LaunchAnswer, SignInIo, SignInOutcome, SignInRequest, StatusDetails, Step, TypeRequest, ACCOUNT_ACTION_TIMEOUT, ATTENTION_REASONS, CLIENT_CLOSED,
+    GAME_NOT_OPENED, GAME_NOT_OPENED_AFTER_ACCEPT, GAME_TERMS, INPUT_METHODS, LAUNCH_REFUSED, NOT_CONFIRMED, NOT_RESPONDING, READ_TOLERANCE_MS, SECURITY_CHECK_TIMEOUT, SIGN_IN_REFUSED, SLOW_GAME, STILL_WAITING,
+    TERMS_GRACE_MS, TERMS_RETRY_MS, TOO_MANY_ATTEMPTS, TWO_FACTOR, TWO_FACTOR_TIMEOUT, UNCONFIRMED, WRONG_PASSWORD,
+};
 use eclipse::riot::{AccountState, Cancel, Response, RiotError, RiotId, RiotResult, RunningGames};
 use serde_json::Value;
 
@@ -49,6 +55,7 @@ struct Fake {
     on_reveal: Hook<RiotResult<()>>,
     on_game_window: Hook<RiotResult<bool>>,
     on_open_visible_interface: Hook<RiotResult<()>>,
+    on_close_client_window: Hook<RiotResult<()>>,
     on_sleep: Box<dyn Fn(&Fake, u64)>,
 }
 
@@ -132,6 +139,10 @@ fn fixture() -> Fake {
         }),
         on_open_visible_interface: Box::new(|f: &Fake| {
             f.event("visible-interface");
+            Ok(())
+        }),
+        on_close_client_window: Box::new(|f: &Fake| {
+            f.event("close-client-window");
             Ok(())
         }),
         on_sleep: Box::new(|f: &Fake, ms: u64| f.clock.set(f.clock.get() + ms)),
@@ -245,6 +256,10 @@ impl Fake {
 
     fn attention(&self) -> Vec<String> {
         self.statuses().into_iter().filter(|(_, details)| details.needs_attention).map(|(text, _)| text).collect()
+    }
+
+    fn reasons(&self) -> Vec<Attention> {
+        self.statuses().into_iter().filter_map(|(_, details)| details.reason).collect()
     }
 
     fn slow_game(&self) -> Vec<StatusDetails> {
@@ -377,8 +392,7 @@ impl SignInIo for Fake {
     }
 
     fn close_client_window(&self) -> RiotResult<()> {
-        self.event("close-client-window");
-        Ok(())
+        (self.on_close_client_window)(self)
     }
 
     fn open_visible_interface(&self, _exe: &str, _cancel: Option<&Cancel>, _log: &dyn Fn(&str)) -> RiotResult<()> {
@@ -651,7 +665,7 @@ fn an_unresolved_player_session_verification_never_opens_a_game_despite_existing
     let mut f = direct();
     f.authorized.set(true);
     f.on_session_state = Box::new(|_: &Fake| state(AuthKind::Challenge));
-    assert_eq!(error_of(f.run()).message, "Sign-in timed out. Open the Riot Client to see what happened");
+    assert_eq!(error_of(f.run()).message, NOT_CONFIRMED);
     assert!(f.attention().iter().all(|text| !text.contains("security check")));
     assert!(!f.has("request-launch"));
     assert!(!f.has("authenticate"));
@@ -690,9 +704,11 @@ fn player_session_inspection_errors_cannot_be_mistaken_for_completed_verificatio
     let mut f = direct();
     f.authorized.set(true);
     f.on_read_authentication_state = Box::new(|_: &Fake| Err(RiotError::new("Could not inspect player session")));
-    assert_eq!(error_of(f.run()).message, "Could not inspect player session");
+    assert_eq!(error_of(f.run()).message, NOT_RESPONDING);
+    assert!(f.elapsed() >= READ_TOLERANCE_MS);
     assert!(!f.has("request-launch"));
     assert_eq!(f.reveals(), 1);
+    assert!(!f.logs().iter().any(|line| line.contains("Could not inspect")));
 }
 
 #[test]
@@ -835,12 +851,14 @@ fn a_native_verification_remains_available_after_it_expires() {
         let typed = typed_flag(&mut f);
         f.on_session_state = Box::new(move |_: &Fake| Ok(Some(if typed.get() { challenge } else { AuthState::of(AuthKind::Auth) })));
         let error = error_of(f.run());
-        if challenge == AuthState::of(AuthKind::Challenge) {
-            assert_eq!(error.message, "Sign-in timed out. Open the Riot Client to see what happened");
-        } else {
-            assert!(error.message.contains("timed out waiting for your attention"), "{challenge:?}");
-        }
-        assert!(error.needs_attention && error.native_client);
+        let (message, reason) = match challenge.kind {
+            AuthKind::Multifactor => (TWO_FACTOR_TIMEOUT, Some("two_factor")),
+            _ if challenge.error.is_some() => (SECURITY_CHECK_TIMEOUT, Some("security_check")),
+            _ => (NOT_CONFIRMED, None),
+        };
+        assert_eq!(error.message, message, "{challenge:?}");
+        assert_eq!(error.attention, reason, "{challenge:?}");
+        assert_eq!(error.needs_attention && error.native_client, reason.is_some(), "{challenge:?}");
         assert_eq!(f.reveals(), 2);
         assert_eq!(f.last_event(), "reveal");
         assert_eq!(f.count("type"), 1);
@@ -872,36 +890,66 @@ fn a_native_verification_remains_recoverable_when_revealing_its_existing_window_
 }
 
 #[test]
-fn a_failure_right_after_native_entry_recovers_pending_mfa_even_if_window_recovery_fails() {
-    for reveal_fails in [false, true] {
+fn a_failure_right_after_native_entry_only_logs_the_riot_state_without_showing_or_revealing_anything() {
+    for riot_state in [AuthState::of(AuthKind::Multifactor), AuthState::challenge(ChallengeSource::Captcha("hcaptcha")), AuthState::failed(AuthKind::Challenge, "captcha_not_allowed")] {
         let mut f = direct();
         f.opts.log = Box::new(|_: &Fake, line: &str| if line.starts_with("credentials entered") { Err(RiotError::new("original failure")) } else { Ok(()) });
         f.on_authenticate = Box::new(unsupported);
-        let typed = typed_flag(&mut f);
+        typed_flag(&mut f);
         let inspections = Rc::new(Cell::new(0));
         let counter = inspections.clone();
         f.on_read_authentication_state = Box::new(move |_: &Fake| {
             counter.set(counter.get() + 1);
-            state(AuthKind::Multifactor)
-        });
-        f.on_reveal = Box::new(move |f: &Fake| {
-            f.event("reveal");
-            if typed.get() && reveal_fails {
-                return Err(RiotError::new("recovery failed"));
-            }
-            Ok(())
+            Ok(Some(riot_state))
         });
         let error = error_of(f.run());
         assert_eq!(error.message, "original failure");
-        assert!(error.needs_attention && error.native_client);
+        assert!(!error.needs_attention && !error.native_client && error.attention.is_none(), "{riot_state:?}");
         assert_eq!(inspections.get(), 1);
-        assert_eq!(f.reveals(), 2);
-        assert_eq!(f.last_event(), "reveal");
-        assert_eq!(f.count("type"), 1);
+        assert_eq!(f.reveals(), 1, "{riot_state:?}");
+        assert!(f.attention().is_empty(), "{riot_state:?}");
+        assert!(f.reasons().is_empty(), "{riot_state:?}");
+        assert!(f.logs().iter().any(|line| line.starts_with("sign-in state after the failure: ")), "{:?}", f.logs());
+        assert!(!f.logs().iter().any(|line| line.contains("could not recover")));
         for event in ["request-launch", "closed", "launch"] {
             assert!(!f.has(event), "{event}");
         }
-        assert_eq!(f.logs().contains(&"could not recover the native sign-in verification window".to_string()), reveal_fails);
+    }
+}
+
+#[test]
+fn the_idle_form_captcha_read_after_a_form_failure_never_announces_an_unfinished_sign_in() {
+    let mut f = direct();
+    f.on_authenticate = Box::new(native_form);
+    f.on_type_credentials = Box::new(|_: &Fake, _: &TypeRequest, _: &dyn Fn(&str)| Err(RiotError::new(FORM_NOT_READY)));
+    f.on_read_authentication_state = Box::new(|_: &Fake| Ok(Some(AuthState::challenge(ChallengeSource::Captcha("hcaptcha")))));
+    let error = error_of(f.run());
+    assert_eq!(error.message, FORM_NOT_READY);
+    assert!(!error.needs_attention);
+    assert!(f.attention().is_empty());
+    assert_eq!(f.reveals(), 1);
+    assert!(f.logs().contains(&"sign-in state after the failure: unconfirmed, authenticator captcha: hcaptcha".to_string()), "{:?}", f.logs());
+}
+
+#[test]
+fn a_failed_state_read_after_a_failure_is_logged_only_when_it_is_a_new_error() {
+    for (read_error, logged) in [("Wrong username or password", false), ("Could not contact the Riot authentication service", true)] {
+        let mut f = direct();
+        f.on_authenticate = Box::new(native_form);
+        typed_flag(&mut f);
+        let calls = Rc::new(Cell::new(0));
+        let counter = calls.clone();
+        f.on_read_authentication_state = Box::new(move |_: &Fake| {
+            counter.set(counter.get() + 1);
+            if counter.get() == 1 {
+                return Ok(Some(AuthState::failed(AuthKind::Error, "auth_failure")));
+            }
+            Err(RiotError::new(read_error))
+        });
+        let error = error_of(f.run());
+        assert_eq!(error.message, WRONG_PASSWORD);
+        assert_eq!(f.logs().contains(&"could not read the Riot sign-in state after the failure".to_string()), logged, "{read_error}");
+        assert!(!f.logs().iter().any(|line| line.contains("could not recover")));
     }
 }
 
@@ -963,13 +1011,17 @@ fn a_failure_after_native_authentication_completes_never_reopens_a_newly_reporte
 }
 
 #[test]
-fn a_slow_native_sign_in_preserves_manual_recovery_without_automatically_revealing_the_client() {
+fn a_slow_native_sign_in_only_says_it_is_still_waiting_without_asking_for_attention() {
     let mut f = direct();
     f.on_authenticate = Box::new(unsupported);
     f.on_type_credentials = Box::new(|_: &Fake, _: &TypeRequest, _: &dyn Fn(&str)| Ok(vec!["remember:on".into()]));
     let error = error_of(f.run());
-    assert!(error.needs_attention && error.native_client);
+    assert_eq!(error.message, NOT_CONFIRMED);
+    assert!(!error.needs_attention && !error.native_client && error.attention.is_none());
     assert_eq!(f.reveals(), 1);
+    assert!(f.attention().is_empty());
+    let waiting: Vec<StatusDetails> = f.statuses().into_iter().filter(|(text, _)| text == STILL_WAITING).map(|(_, details)| details).collect();
+    assert_eq!(waiting, [StatusDetails { native_client: true, step: Step::SignIn, ..StatusDetails::default() }]);
     assert!(!f.has("request-launch"));
 }
 
@@ -1247,9 +1299,11 @@ fn an_unfinished_riot_sign_in_that_ends_in_a_riot_service_error_never_claims_a_s
         state(AuthKind::Challenge)
     });
     let error = error_of(f.run());
-    assert_eq!(error.message, "Could not contact the Riot authentication service");
-    let attention = f.attention();
-    assert_eq!(attention, vec!["Riot has not finished signing in. Check the Riot window in case it needs you".to_string()]);
+    assert_eq!(error.message, NOT_RESPONDING);
+    assert!(!error.needs_attention);
+    assert!(f.elapsed() >= 40_000 + READ_TOLERANCE_MS);
+    assert_eq!(f.attention(), vec![UNCONFIRMED.to_string()]);
+    assert_eq!(f.reasons(), [Attention::Unconfirmed]);
     assert!(f.reveals() >= 2);
     assert!(!f.has("request-launch"));
 }
@@ -1259,7 +1313,7 @@ fn only_a_captcha_the_riot_refused_or_a_2fa_request_is_announced_as_a_verificati
     let cases = [
         (AuthState::failed(AuthKind::Challenge, "captcha_not_allowed"), "Riot needs a security check. Complete it in the Riot window"),
         (AuthState::of(AuthKind::Multifactor), "Riot needs your 2FA code. Enter it in the Riot window"),
-        (AuthState::of(AuthKind::Challenge), "Riot has not finished signing in. Check the Riot window in case it needs you"),
+        (AuthState::of(AuthKind::Challenge), UNCONFIRMED),
     ];
     for (riot_state, text) in cases {
         let mut f = direct();
@@ -1276,7 +1330,7 @@ fn a_background_sign_in_names_a_verification_only_when_the_riot_reason_confirms_
     for (reason, text) in [
         ("multifactor", "Riot needs your 2FA code. Enter it in the Riot window"),
         ("security_check", "Riot needs a security check. Complete it in the Riot window"),
-        ("challenge", "Riot has not finished signing in. Check the Riot window in case it needs you"),
+        ("challenge", UNCONFIRMED),
     ] {
         let mut f = direct();
         f.on_authenticate = Box::new(move |f: &Fake, _: bool| {
@@ -1724,7 +1778,7 @@ fn game_terms_refused_by_riot_show_the_riot_window_and_the_game_opens_after_the_
     assert!(f.run().unwrap().game_started);
     assert!(f.count("request-launch") >= 6, "{}", f.count("request-launch"));
     let (_, details) = f.statuses().into_iter().find(|(text, _)| text == GAME_TERMS).unwrap();
-    assert_eq!(details, StatusDetails { needs_attention: true, native_client: false, signed_in: true, step: Step::Launch });
+    assert_eq!(details, StatusDetails { needs_attention: true, native_client: false, signed_in: true, step: Step::Launch, reason: Some(Attention::GameTerms) });
     assert_eq!(after_launch_request(&f), ["reveal"]);
     assert!(f.slow_game().is_empty());
     assert_eq!(f.statuses().last().map(|(text, details)| (text.as_str(), details.step)), Some(("Game opened", Step::Done)));
@@ -1865,4 +1919,326 @@ fn cancelling_before_the_account_signs_in_keeps_the_old_way_and_never_closes_the
     assert_eq!(f.count("closed"), 1);
     assert!(!f.has("launch visible"));
     assert!(f.logs().iter().any(|line| line == "left the Riot Client open after the cancel"));
+}
+
+#[test]
+fn every_attention_names_its_reason_from_a_closed_list_and_only_unconfirmed_is_uncertain() {
+    assert_eq!(ATTENTION_REASONS, ["two_factor", "security_check", "account_action", "game_terms", "launch_refused", "unconfirmed"]);
+    let all = [Attention::TwoFactor, Attention::SecurityCheck, Attention::AccountAction, Attention::GameTerms, Attention::LaunchRefused, Attention::Unconfirmed];
+    assert_eq!(all.map(Attention::code), ATTENTION_REASONS);
+    assert_eq!(all.map(Attention::certain), [true, true, true, true, true, false]);
+    for (riot_state, reason) in [
+        (AuthState::of(AuthKind::Multifactor), Attention::TwoFactor),
+        (AuthState::failed(AuthKind::Challenge, "captcha_not_allowed"), Attention::SecurityCheck),
+        (AuthState::challenge(ChallengeSource::PlayerSession("pendingriotid")), Attention::AccountAction),
+        (AuthState::challenge(ChallengeSource::Captcha("hcaptcha")), Attention::Unconfirmed),
+        (AuthState::challenge(ChallengeSource::PlayerSession("other")), Attention::Unconfirmed),
+        (AuthState::challenge(ChallengeSource::AuthenticatorType), Attention::Unconfirmed),
+    ] {
+        let mut f = direct();
+        f.on_authenticate = Box::new(native_form);
+        let typed = typed_flag(&mut f);
+        f.on_session_state = Box::new(move |_: &Fake| Ok(Some(if typed.get() { riot_state } else { AuthState::of(AuthKind::Auth) })));
+        let _ = f.run();
+        assert_eq!(f.reasons(), [reason], "{riot_state:?}");
+        let asked = f.statuses().into_iter().find(|(_, details)| details.needs_attention).unwrap().1;
+        assert_eq!((asked.reason, asked.step, asked.native_client), (Some(reason), Step::SignIn, true), "{riot_state:?}");
+    }
+}
+
+#[test]
+fn a_refused_or_terms_launch_names_its_reason() {
+    let f = terms_refused(direct(), Some(30_000));
+    assert!(f.run().unwrap().game_started);
+    assert_eq!(f.reasons(), [Attention::GameTerms]);
+    let mut f = direct();
+    f.game_window.set(false);
+    f.on_request_launch = Box::new(|f: &Fake, _: &str| {
+        f.event("request-launch");
+        Ok(LaunchAnswer { status: 500, error_code: Some("other".into()) })
+    });
+    let error = error_of(f.run());
+    assert_eq!(error.message, GAME_NOT_OPENED);
+    assert_eq!(f.reasons(), [Attention::LaunchRefused]);
+}
+
+#[test]
+fn each_blocking_player_session_state_asks_for_a_named_account_action() {
+    for login_state in BLOCKING_SESSION_STATES {
+        let group = eclipse::riot::riot_authentication::session_group(login_state).unwrap_or_else(|| panic!("{login_state}"));
+        let mut f = direct();
+        f.authorized.set(true);
+        f.on_session_state = Box::new(move |_: &Fake| Ok(Some(AuthState::challenge(ChallengeSource::PlayerSession(login_state)))));
+        let error = error_of(f.run());
+        assert_eq!(f.attention(), [account_action_text(group).to_string()], "{login_state}");
+        assert_eq!(f.reasons(), [Attention::AccountAction], "{login_state}");
+        assert_eq!(error.message, ACCOUNT_ACTION_TIMEOUT, "{login_state}");
+        assert!(!f.has("request-launch"));
+    }
+    let texts: Vec<&str> = [SessionGroup::Terms, SessionGroup::RiotId, SessionGroup::Region, SessionGroup::Verification, SessionGroup::Restricted, SessionGroup::Finish].into_iter().map(account_action_text).collect();
+    let mut unique = texts.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), texts.len());
+}
+
+#[test]
+fn an_account_action_on_the_native_form_keeps_its_reason_on_the_failure() {
+    let mut f = direct();
+    f.on_authenticate = Box::new(native_form);
+    let typed = typed_flag(&mut f);
+    f.on_session_state = Box::new(move |_: &Fake| Ok(Some(if typed.get() { AuthState::challenge(ChallengeSource::PlayerSession("pendingeulaacceptance")) } else { AuthState::of(AuthKind::Auth) })));
+    let error = error_of(f.run());
+    assert_eq!(error.message, ACCOUNT_ACTION_TIMEOUT);
+    assert!(error.needs_attention && error.native_client);
+    assert_eq!(error.attention, Some("account_action"));
+}
+
+#[test]
+fn an_unknown_player_session_state_stays_unconfirmed() {
+    let mut f = direct();
+    f.authorized.set(true);
+    f.on_session_state = Box::new(|_: &Fake| Ok(Some(AuthState::challenge(ChallengeSource::PlayerSession("other")))));
+    assert_eq!(error_of(f.run()).message, NOT_CONFIRMED);
+    assert_eq!(f.attention(), [UNCONFIRMED.to_string()]);
+}
+
+#[test]
+fn a_2fa_that_times_out_says_2fa_and_never_security_check() {
+    let mut f = direct();
+    f.authorized.set(true);
+    f.on_session_state = Box::new(|_: &Fake| state(AuthKind::Multifactor));
+    let error = error_of(f.run());
+    assert_eq!(error.message, TWO_FACTOR_TIMEOUT);
+    assert!(!error.message.contains("security check"));
+    assert_eq!(f.attention(), [TWO_FACTOR.to_string()]);
+    let mut f = direct();
+    f.on_session_state = Box::new(|f: &Fake| state(if f.has("authenticate") { AuthKind::Multifactor } else { AuthKind::Auth }));
+    f.on_authenticate = Box::new(|f: &Fake, _: bool| {
+        f.event("authenticate");
+        Ok(Some(AuthOutcome::attention("multifactor")))
+    });
+    assert_eq!(error_of(f.run()).message, TWO_FACTOR_TIMEOUT);
+}
+
+#[test]
+fn an_unknown_riot_error_code_never_reaches_the_screen_and_stays_in_the_log() {
+    for code in ["authentication_error", "invalid_request"] {
+        let mut f = direct();
+        f.on_authenticate = Box::new(native_form);
+        let typed = typed_flag(&mut f);
+        f.on_session_state = Box::new(move |_: &Fake| Ok(Some(if typed.get() { AuthState::failed(AuthKind::Error, code) } else { AuthState::of(AuthKind::Auth) })));
+        let error = error_of(f.run());
+        assert_eq!(error.message, SIGN_IN_REFUSED);
+        assert!(!error.message.contains(code));
+        assert!(f.logs().contains(&format!("sign-in refused by Riot with code {code}")), "{:?}", f.logs());
+    }
+}
+
+fn hiccup(f: &mut Fake, from: u64, until: u64) {
+    f.on_authenticate = Box::new(native_form);
+    let typed = typed_flag(f);
+    let read = typed.clone();
+    f.on_read_authentication_state = Box::new(move |f: &Fake| {
+        if read.get() && f.elapsed() >= from && f.elapsed() < until {
+            return Err(RiotError::new("Could not contact the Riot authentication service"));
+        }
+        state(if f.authorized.get() { AuthKind::Authenticated } else { AuthKind::Auth })
+    });
+    authorize_after(f, until + 1000);
+}
+
+#[test]
+fn a_state_read_that_fails_for_less_than_10_seconds_does_not_end_the_sign_in() {
+    let mut f = direct();
+    hiccup(&mut f, 2000, 2000 + READ_TOLERANCE_MS - 1500);
+    assert!(f.run().unwrap().game_started);
+    assert!(f.logs().contains(&"could not read the Riot sign-in state; trying again".to_string()));
+    assert!(f.attention().is_empty());
+}
+
+#[test]
+fn a_state_read_that_keeps_failing_for_10_seconds_says_riot_stopped_responding() {
+    let mut f = direct();
+    hiccup(&mut f, 2000, 60_000);
+    let error = error_of(f.run());
+    assert_eq!(error.message, NOT_RESPONDING);
+    assert!(f.elapsed() >= 2000 + READ_TOLERANCE_MS && f.elapsed() < 2000 + READ_TOLERANCE_MS + 1500, "{}", f.elapsed());
+    assert!(!f.has("request-launch"));
+}
+
+#[test]
+fn a_riot_client_that_closes_during_the_sign_in_is_named_at_once() {
+    let mut f = direct();
+    hiccup(&mut f, 2000, 60_000);
+    f.on_running_games = Box::new(|f: &Fake| Ok(RunningGames { client: f.elapsed() < 2000, ..RunningGames::default() }));
+    let error = error_of(f.run());
+    assert_eq!(error.message, CLIENT_CLOSED);
+    assert!(f.elapsed() < 3000, "{}", f.elapsed());
+    assert!(f.logs().contains(&"the Riot Client closed during the sign-in".to_string()));
+}
+
+#[test]
+fn a_rate_limit_or_a_wrong_password_during_the_wait_still_ends_the_sign_in_at_once() {
+    for (code, message) in [("rate_limited", TOO_MANY_ATTEMPTS), ("auth_failure", WRONG_PASSWORD)] {
+        let mut f = direct();
+        f.on_authenticate = Box::new(native_form);
+        let typed = typed_flag(&mut f);
+        f.on_session_state = Box::new(move |_: &Fake| Ok(Some(if typed.get() { AuthState::failed(AuthKind::Error, code) } else { AuthState::of(AuthKind::Auth) })));
+        assert_eq!(error_of(f.run()).message, message);
+        assert!(f.elapsed() < 1000, "{code}");
+    }
+}
+
+#[test]
+fn a_failed_read_while_authorized_never_counts_as_a_confirmed_sign_in() {
+    let mut f = direct();
+    f.authorized.set(true);
+    let reads = Rc::new(Cell::new(0));
+    let counter = reads.clone();
+    f.on_read_authentication_state = Box::new(move |f: &Fake| {
+        counter.set(counter.get() + 1);
+        if f.elapsed() < 3000 {
+            assert!(!f.has("request-launch"));
+            return Err(RiotError::new("Could not contact the Riot authentication service"));
+        }
+        state(AuthKind::Authenticated)
+    });
+    assert!(f.run().unwrap().game_started);
+    assert!(reads.get() > 2);
+}
+
+#[test]
+fn an_accepted_launch_with_the_game_process_running_at_the_deadline_counts_as_opened() {
+    let mut f = direct();
+    f.game_window.set(false);
+    f.on_request_launch = Box::new(|f: &Fake, game: &str| {
+        f.event("request-launch");
+        f.start_game(game);
+        Ok(LaunchAnswer { status: 200, error_code: None })
+    });
+    let result = f.run().unwrap();
+    assert!(result.game_started);
+    assert!(f.elapsed() >= 180_000);
+    assert!(f.logs().contains(&"the game process is running without a window Eclipse can see; treated as opened".to_string()));
+    assert_eq!(f.statuses().last().map(|(text, details)| (text.clone(), details.step)), Some(("Game opened".to_string(), Step::Done)));
+}
+
+#[test]
+fn an_accepted_launch_without_the_game_process_says_what_did_not_happen() {
+    let mut f = direct();
+    f.on_request_launch = Box::new(|f: &Fake, _: &str| {
+        f.event("request-launch");
+        Ok(LaunchAnswer { status: 200, error_code: None })
+    });
+    assert_eq!(error_of(f.run()).message, GAME_NOT_OPENED_AFTER_ACCEPT);
+    let f = fixture();
+    f.game_window.set(false);
+    assert_eq!(error_of(f.run()).message, GAME_NOT_OPENED);
+}
+
+#[test]
+fn terms_accepted_on_a_retry_are_never_blamed_for_a_later_open_timeout() {
+    let mut f = direct();
+    let asked: Rc<Cell<u32>> = Rc::default();
+    let count = asked.clone();
+    f.on_request_launch = Box::new(move |f: &Fake, _: &str| {
+        f.event("request-launch");
+        count.set(count.get() + 1);
+        if count.get() < 2 {
+            return Ok(LaunchAnswer { status: 464, error_code: Some("eula_not_accepted".into()) });
+        }
+        Ok(LaunchAnswer { status: 200, error_code: None })
+    });
+    let error = error_of(f.run());
+    assert_eq!(error.message, GAME_NOT_OPENED_AFTER_ACCEPT);
+    assert!(!error.message.contains("terms"));
+}
+
+#[test]
+fn nothing_after_the_game_opened_can_turn_it_into_a_failure_or_close_the_game() {
+    let mut f = direct();
+    f.on_close_client_window = Box::new(|f: &Fake| {
+        f.event("close-client-window");
+        Err(RiotError::new("window guard stopped"))
+    });
+    f.on_read_settings_yaml = Box::new(|f: &Fake| {
+        f.cancel.cancel();
+        None
+    });
+    let result = f.run().unwrap();
+    assert!(result.game_started);
+    assert!(f.has("close-client-window"));
+    assert!(!f.has("close-games"));
+    assert!(f.logs().contains(&"no remembered login was written".to_string()));
+    assert!(f.logs().contains(&"could not close the Riot Client window after the game opened".to_string()));
+    assert!(!f.logs().iter().any(|line| line.contains("window guard stopped")));
+}
+
+#[test]
+fn a_session_that_cannot_be_kept_after_the_game_opened_only_reaches_the_log() {
+    let mut f = direct();
+    f.opts.log = Box::new(|_: &Fake, line: &str| if line == "session available for next launch" || line == "no remembered login was written" { Err(RiotError::new("log unavailable")) } else { Ok(()) });
+    let result = f.run().unwrap();
+    assert!(result.game_started);
+    assert!(f.logs().contains(&"could not keep the session after the game opened".to_string()));
+    assert_eq!(f.last_event(), "close-client-window");
+}
+
+fn form_not_ready_times(f: &mut Fake, times: usize) -> Rc<Cell<usize>> {
+    let attempts = Rc::new(Cell::new(0));
+    let counter = attempts.clone();
+    f.on_authenticate = Box::new(native_form);
+    f.on_type_credentials = Box::new(move |f: &Fake, request: &TypeRequest, _: &dyn Fn(&str)| {
+        counter.set(counter.get() + 1);
+        if counter.get() <= times {
+            f.event("form-not-ready");
+            return Err(RiotError::with_code(FORM_NOT_READY, FORM_NOT_READY_CODE));
+        }
+        f.event("type");
+        f.typed.borrow_mut().push(request.clone());
+        f.authorized.set(true);
+        Ok(vec!["input:uia".into(), "remember:on".into()])
+    });
+    attempts
+}
+
+#[test]
+fn a_sign_in_form_that_never_gets_ready_restarts_the_riot_once_and_types_into_the_new_one() {
+    let mut f = direct();
+    let attempts = form_not_ready_times(&mut f, 1);
+    assert!(f.run().unwrap().game_started);
+    assert_eq!(attempts.get(), 2);
+    assert_eq!(f.count("type"), 1);
+    assert_eq!(f.count("closed"), 1);
+    assert!(f.at("form-not-ready") < f.at("closed"));
+    assert!(f.at("closed") < f.last("visible-interface").unwrap());
+    assert!(f.last("visible-interface").unwrap() < f.at("type"));
+    assert!(f.logs().contains(&"the Riot sign-in form was not ready; restarting the Riot Client once".to_string()), "{:?}", f.logs());
+    assert!(!f.logs().iter().any(|line| line.contains("closed the other signed-in account")));
+}
+
+#[test]
+fn a_sign_in_form_that_is_not_ready_after_the_restart_fails_without_another_restart() {
+    let mut f = direct();
+    let attempts = form_not_ready_times(&mut f, 2);
+    let error = error_of(f.run());
+    assert_eq!(error.message, FORM_NOT_READY);
+    assert_eq!(attempts.get(), 2);
+    assert_eq!(f.count("closed"), 1);
+    assert!(!f.has("type"));
+    assert!(!f.has("request-launch"));
+}
+
+#[test]
+fn other_form_failures_and_a_form_error_without_its_code_never_restart_the_riot() {
+    for failure in [RiotError::new(FORM_NOT_READY), RiotError::new("Eclipse could not type in the Riot sign-in form because its window closed or changed. Try again")] {
+        let mut f = direct();
+        f.on_authenticate = Box::new(native_form);
+        let thrown = failure.clone();
+        f.on_type_credentials = Box::new(move |_: &Fake, _: &TypeRequest, _: &dyn Fn(&str)| Err(thrown.clone()));
+        let error = error_of(f.run());
+        assert_eq!(error.message, failure.message);
+        assert!(!f.has("closed"), "{}", failure.message);
+    }
 }

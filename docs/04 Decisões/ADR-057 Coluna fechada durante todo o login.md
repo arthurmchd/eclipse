@@ -45,3 +45,5 @@ Durante todo o login pelo Eclipse (operação `running`, sem `needsAttention` e 
 
 - [[overlayCover]] · [[riotOverlay]] · [[riotWindowObserver]] · [[signInFlow]]
 - [[Segurança e privacidade]]
+
+Revisto na 2.40.0 pela [[ADR-058 Avisos só com certeza]] no que toca aos avisos: cada pedido de atenção leva um motivo, só os certos notificam, e a espera sem sinal da Riot é dita como fato.

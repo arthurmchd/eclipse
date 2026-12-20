@@ -31,7 +31,7 @@ Um modo só desde 2026-11-07 ([[ADR-028 Modo antigo removido]]): os [[cards]] so
 
 | Camada | Notas |
 |---|---|
-| Aplicação | [[main]] · [[paths]] · [[store]] · [[managerService]] · [[signInService]] · [[sessionKeeper]] · [[riotWakeup]] · [[language]] · [[rankApi]] · [[opgg]] · [[rankWatcher]] · [[timers]] · [[refresher]] · [[appPorts]] · [[notices]] · [[updates]] (Tauri) |
+| Aplicação | [[main]] · [[paths]] · [[store]] · [[managerService]] · [[signInService]] · [[sessionKeeper]] · [[riotWakeup]] · [[language]] · [[rankApi]] · [[opgg]] · [[rankWatcher]] · [[companions]] · [[timers]] · [[refresher]] · [[appPorts]] · [[notices]] · [[updates]] (Tauri) |
 | Riot | [[riotClient]] · [[riotState]] · [[gameRanks]] · [[signInFlow]] · [[riotAuthentication]] · [[riotInterface]] · [[riotAppControls]] · [[riotTransport]] · [[riotProcess]] · [[riotVersion]] |
 | Windows | [[safeStorage]] (Tauri) · [[windowController]] · [[windowGuard]] · [[loginForm]] · [[win32]] · [[windowsEnvironment]] · [[shellLaunch]] · [[riotWindowObserver]] · [[startWithWindows]] · [[toasts]] · [[electronInstance]] (Tauri) |
 | Integração | [[riotOverlay]] · [[overlayToggle]] · [[overlayCover]] · [[overlayDrag]] (Tauri) · [[managerHost]] · [[manager-preload]] · [[backend]] · [[asar]] · [[assetProtocol]] · [[riotLogo]] · [[appUpdater]] (Tauri) |
@@ -90,6 +90,9 @@ Notas dos módulos do modo antigo ficam em `03 Módulos/Removidos/`, só como hi
 - [[ADR-055 Riot Client aberto pelo Explorer]]
 - [[ADR-056 Só o fundo escuro]]
 - [[ADR-057 Coluna fechada durante todo o login]]
+- [[ADR-058 Avisos só com certeza]]
+- [[ADR-059 Diálogo de conta no jeito do login da Riot]]
+- [[ADR-060 Pequena Lenda pelo log do TFT]]
 
 - [[ADR-001 Cópia privada da interface do Riot]] (substituída)
 - [[ADR-002 Segredos protegidos pelo DPAPI]]

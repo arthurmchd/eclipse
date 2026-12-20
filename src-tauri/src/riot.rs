@@ -23,6 +23,7 @@ pub struct RiotError {
     pub code: Option<String>,
     pub needs_attention: bool,
     pub native_client: bool,
+    pub attention: Option<&'static str>,
     pub session_rejected: bool,
 }
 

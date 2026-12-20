@@ -6,7 +6,7 @@ import { createSounds, hoverSound, clickSound, changeSound } from './sounds.js';
 import { dragSpot } from './windowDrag.js';
 import { createBanners } from './banners.js';
 import { patchList, within } from './cardPatch.js';
-import { startupChange, signingState, updateView } from './cardView.js';
+import { startupChange, signingState, updateView, attentionView, failureText } from './cardView.js';
 
 const api = window.api;
 const $ = selector => document.querySelector(selector);
@@ -121,8 +121,9 @@ function render() {
   const running = state.operation?.status === 'running';
   if (!running) state.cancelling = false;
   const cancelling = running && state.cancelling;
-  $('#status').hidden = !running || !state.operation.needsAttention;
-  $('#status-text').textContent = text.attention;
+  const attention = attentionView(state.operation, text);
+  $('#status').hidden = attention.hidden;
+  $('#status-text').textContent = attention.text;
   for (const element of document.querySelectorAll('#games button, .view-bar button')) element.disabled = busy();
   $('#play').disabled = running ? cancelling : busy() || updating() || !selected?.hasPassword;
   $('#play').classList.toggle('is-cancel', running);
@@ -303,19 +304,41 @@ function setAddMode(mode) {
   form.elements.riotId.required = !batch;
   form.elements.username.required = !batch;
   form.elements.password.required = !batch && !state.editing;
+  form.elements.batch.required = batch;
   $('#use-seen').hidden = batch || Boolean(state.editing) || !state.seenAccount;
   form.querySelector('.form-error').textContent = '';
+  syncSubmit(form);
+}
+
+function syncSubmit(form) {
+  const submit = form.querySelector('[type=submit]');
+  submit.disabled = submit.classList.contains('is-busy') || !form.checkValidity();
+}
+
+function showPassword(shown) {
+  const input = $('#account-form').elements.password, button = $('#reveal-password'), label = shown ? t().hidePassword : t().showPassword;
+  input.type = shown ? 'text' : 'password';
+  button.setAttribute('aria-pressed', String(shown));
+  button.setAttribute('aria-label', label);
+  button.title = label;
+}
+
+function markInvalid(form, name = '') {
+  for (const field of form.querySelectorAll('.riot-field')) field.classList.toggle('is-invalid', Boolean(name) && field.contains(form.elements[name]));
 }
 
 function editAccount(account = null) {
+  notice();
   state.editing = account;
   const form = $('#account-form');
-  form.reset(); form.querySelector('.form-error').textContent = '';
+  form.reset(); form.querySelector('.form-error').textContent = ''; markInvalid(form);
   form.elements.riotId.value = account ? `${account.gameName}#${account.tagLine}` : '';
   form.elements.username.value = account?.username || '';
+  form.elements.password.placeholder = account ? t().passwordPlaceholder : ' ';
+  showPassword(false);
   form.elements.region.innerHTML = Object.entries(state.regions).map(([id, region]) => `<option value="${esc(id)}">${esc(region.label)}</option>`).join('');
   form.elements.region.value = account?.region || 'br1';
-  setGames(form, gamesOf(account));
+  setGames(form, account ? gamesOf(account) : []);
   $('#account-title').textContent = account ? t().editAccount : t().addAccount;
   $('#delete-account').hidden = !account;
   $('#add-mode').hidden = Boolean(account);
@@ -336,7 +359,7 @@ async function saveOrder(next) {
   state.accounts = next.map(id => previous.find(account => account.id === id));
   render();
   try { await api.reorderAccounts(next); }
-  catch { state.accounts = previous; notice(t().reorderFailed); render(); }
+  catch (error) { state.accounts = previous; notice(failureText(error, t().reorderFailed)); render(); }
 }
 
 function clearDropMarks() {
@@ -440,7 +463,7 @@ $('#cards').addEventListener('click', async event => {
       const saved = await api.pinAccount(account.id, account.pinned !== true);
       if (saved?.id) state.accounts = state.accounts.map(item => item.id === saved.id ? saved : item);
       render();
-    } catch { notice(t().pinFailed); }
+    } catch (error) { notice(failureText(error, t().pinFailed)); }
   }
 });
 $('#delete-account').addEventListener('click', async () => {
@@ -448,7 +471,7 @@ $('#delete-account').addEventListener('click', async () => {
   if (!account || busy()) return;
   if (!await confirmAction(t().removeTitle, t().removeText(account.gameName))) return;
   try { await api.deleteAccount(account.id); $('#account-dialog').close(); await reload(); }
-  catch { $('#account-form .form-error').textContent = t().removeFailed; }
+  catch (error) { $('#account-form .form-error').textContent = failureText(error, t().removeFailed); }
 });
 function playAccount(id) {
   if (busy() || updating() || !state.accounts.some(account => account.id === id)) return;
@@ -462,7 +485,7 @@ $('#play').addEventListener('click', () => {
     if (state.cancelling) return;
     state.cancelling = true;
     render();
-    return api.cancelSignIn().catch(() => { state.cancelling = false; render(); notice(t().cancelFailed); });
+    return api.cancelSignIn().catch(error => { state.cancelling = false; render(); notice(failureText(error, t().cancelFailed)); });
   }
   play();
 });
@@ -476,9 +499,9 @@ async function play() {
     const running = await api.runningGames();
     if (['lol', 'val', 'tft', '2xko', 'lor'].some(game => running?.[game]) && !await confirmAction(t().switchTitle, t().switchText)) return;
     const result = await api.signIn(account.id, game);
-    if (!result.ok && !result.cancelled) notice(result.error || t().signInFailed);
-    await reload();
-  } catch { notice(t().actionFailed); }
+    if (!result.ok && !result.cancelled && !result.unknown) notice(result.error || t().signInFailed);
+    await reload().catch(() => {});
+  } catch (error) { notice(failureText(error, t().actionFailed)); }
   finally { state.submitting = false; render(); }
 }
 
@@ -487,11 +510,18 @@ $('#game-picks').addEventListener('change', event => {
   const before = [...form.querySelectorAll('input[name=games]')].filter(input => input === event.target ? !input.checked : input.checked).map(input => input.value);
   setGames(form, toggleGame(before, event.target.name === 'games' ? event.target.value : 'all'));
 });
+$('#reveal-password').addEventListener('click', () => { showPassword($('#account-form').elements.password.type === 'password'); $('#account-form').elements.password.focus(); });
+$('#account-form').addEventListener('input', event => { markInvalid(event.currentTarget); syncSubmit(event.currentTarget); });
+for (const type of ['keydown', 'keyup']) $('#account-form').elements.password.addEventListener(type, event => event.currentTarget.parentElement.classList.toggle('is-caps', event.getModifierState('CapsLock')));
+$('#account-form').elements.password.addEventListener('blur', event => event.currentTarget.parentElement.classList.remove('is-caps'));
+$('#account-form').addEventListener('change', event => syncSubmit(event.currentTarget));
+$('#account-dialog').addEventListener('close', () => showPassword(false));
 $('#add-mode').addEventListener('click', event => { const button = event.target.closest('[data-mode]'); if (button) setAddMode(button.dataset.mode); });
 $('#use-seen').addEventListener('click', () => {
   if (!state.seenAccount) return;
   const form = $('#account-form');
   form.elements.riotId.value = `${state.seenAccount.gameName}#${state.seenAccount.tagLine}`;
+  syncSubmit(form);
   form.elements.username.focus();
 });
 
@@ -507,13 +537,14 @@ async function addBatch(form) {
   if (!accounts.length) throw new Error(text.batchEmpty);
   if (tooMany) throw new Error(text.batchTooMany);
   try { await api.addAccounts(accounts); }
-  catch { throw new Error(text.batchFailed); }
+  catch (error) { throw new Error(failureText(error, text.batchFailed)); }
   return text.batchAdded(accounts.length);
 }
 
 $('#account-form').addEventListener('submit', async event => {
   event.preventDefault();
   const form = event.currentTarget, submit = form.querySelector('[type=submit]');
+  submit.classList.add('is-busy');
   submit.disabled = true;
   try {
     if (state.addMode === 'batch') {
@@ -522,18 +553,18 @@ $('#account-form').addEventListener('submit', async event => {
       return;
     }
     const riotId = form.elements.riotId.value.trim(), split = riotId.lastIndexOf('#');
-    if (split < 1 || !riotId.slice(split + 1).trim()) throw new Error(t().riotIdInvalid);
+    if (split < 1 || !riotId.slice(split + 1).trim()) { markInvalid(form, 'riotId'); throw new Error(t().riotIdInvalid); }
     const previous = state.editing;
     const input = { gameName: riotId.slice(0, split).trim(), tagLine: riotId.slice(split + 1).trim(), username: form.elements.username.value.trim(), valRegion: previous?.valRegion || '', note: previous?.note || '', lastSeason: previous?.lastSeason || {}, ban: previous?.ban || null, ...shared(form) };
     if (previous) input.id = previous.id;
     const twin = duplicateOf(state.accounts, input, previous);
-    if (twin) throw new Error(t().duplicateAccount(`${twin.gameName}#${twin.tagLine}`));
+    if (twin) { markInvalid(form, 'riotId'); throw new Error(t().duplicateAccount(`${twin.gameName}#${twin.tagLine}`)); }
     if (form.elements.password.value) input.password = form.elements.password.value;
     try { await api.saveAccount(input); }
-    catch { throw new Error(t().saveAccountFailed); }
+    catch (error) { throw new Error(failureText(error, t().saveAccountFailed)); }
     $('#account-dialog').close(); await reload();
   } catch (error) { form.querySelector('.form-error').textContent = error.message || t().saveAccountFailed; }
-  finally { form.elements.password.value = ''; submit.disabled = false; }
+  finally { form.elements.password.value = ''; submit.classList.remove('is-busy'); syncSubmit(form); }
 });
 
 $('#settings-form').addEventListener('submit', async event => {
@@ -545,9 +576,10 @@ $('#settings-form').addEventListener('submit', async event => {
     const startup = startupChange(state.startWithWindows, form.elements.startWithWindows.checked);
     if (startup !== undefined) input.startWithWindows = startup;
     const { startWithWindows, ...saved } = await api.saveSettings(input); state.settings = { ...state.settings, ...saved };
-    if (startWithWindows !== undefined) state.startWithWindows = startWithWindows; $('#settings-dialog').close(); render(); await api.refresh(); await reload();
-  } catch { form.querySelector('.form-error').textContent = t().saveSettingsFailed; }
+    if (startWithWindows !== undefined) state.startWithWindows = startWithWindows; $('#settings-dialog').close(); render();
+  } catch (error) { form.querySelector('.form-error').textContent = failureText(error, t().saveSettingsFailed); return; }
   finally { submit.disabled = false; }
+  try { await api.refresh(); await reload(); } catch { render(); }
 });
 
 async function saveView(key, value) {
@@ -555,7 +587,7 @@ async function saveView(key, value) {
   state.settings = { ...state.settings, [key]: value };
   render();
   try { const saved = await api.saveSettings({ [key]: value }); state.settings = { ...state.settings, [key]: saved[key] }; render(); }
-  catch { state.settings = { ...state.settings, [key]: previous }; notice(t().saveSettingsFailed); render(); }
+  catch (error) { state.settings = { ...state.settings, [key]: previous }; notice(failureText(error, t().saveSettingsFailed)); render(); }
 }
 
 $('#search').addEventListener('input', event => { state.filters.query = event.target.value; render(); });
@@ -576,8 +608,8 @@ document.addEventListener('keydown', event => {
 });
 $('#sort').addEventListener('change', event => { if (SORTS.includes(event.target.value) && !busy()) saveView('cardSort', event.target.value); });
 $('#add-account').addEventListener('click', () => { if (!busy()) editAccount(); });
-$('#settings').addEventListener('click', () => { const form = $('#settings-form'); form.reset(); form.querySelector('.form-error').textContent = ''; form.elements.refreshMinutes.value = state.settings.refreshMinutes ?? 30; form.elements.staySignedIn.checked = state.settings.staySignedIn !== false; form.elements.uiSounds.checked = state.settings.uiSounds !== false; $('#start-with-windows').hidden = typeof state.startWithWindows !== 'boolean'; form.elements.startWithWindows.checked = state.startWithWindows === true; form.elements.language.value = state.settings.language === 'en' ? 'en' : 'pt'; $('#settings-dialog').showModal(); });
-$('#refresh').addEventListener('click', () => { if (state.refreshing) return; state.refreshing = true; notice(); render(); api.refresh().catch(() => { state.refreshing = false; notice(t().refreshFailed); render(); }); });
+$('#settings').addEventListener('click', () => { notice(); const form = $('#settings-form'); form.reset(); form.querySelector('.form-error').textContent = ''; form.elements.refreshMinutes.value = state.settings.refreshMinutes ?? 30; form.elements.staySignedIn.checked = state.settings.staySignedIn !== false; form.elements.uiSounds.checked = state.settings.uiSounds !== false; $('#start-with-windows').hidden = typeof state.startWithWindows !== 'boolean'; form.elements.startWithWindows.checked = state.startWithWindows === true; form.elements.language.value = state.settings.language === 'en' ? 'en' : 'pt'; $('#settings-dialog').showModal(); });
+$('#refresh').addEventListener('click', () => { if (state.refreshing) return; state.refreshing = true; notice(); render(); api.refresh().catch(error => { state.refreshing = false; notice(failureText(error, t().refreshFailed)); render(); }); });
 $('#games').addEventListener('click', event => {
   const button = event.target.closest('[data-game]');
   if (!button || busy() || !GAME_NAMES[button.dataset.game]) return;
@@ -605,15 +637,17 @@ document.addEventListener('keydown', event => {
   if (startsSearch(event, Boolean(event.target.closest?.('input:not([type=radio]):not([type=checkbox]), select, textarea')))) $('#search').focus();
 });
 document.addEventListener('visibilitychange', () => { if (document.hidden) for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close(); });
-api.onAccountUpdated(account => { const index = state.accounts.findIndex(item => item.id === account.id); if (index >= 0) state.accounts[index] = account; else state.accounts.push(account); notice(); render(); });
+api.onAccountUpdated(account => { const index = state.accounts.findIndex(item => item.id === account.id); if (index >= 0) state.accounts[index] = account; else state.accounts.push(account); render(); });
 api.onSignInOperation(operation => { state.operation = operation; render(); });
 api.onUpdateStatus(update => { state.update = update || null; render(); });
 $('#update-now').addEventListener('click', async () => {
   $('#update-now').disabled = true;
-  const result = await api.installUpdate().catch(() => null);
+  let result = null, failure = null;
+  try { result = await api.installUpdate(); } catch (error) { failure = error; }
   if (result?.ok) { state.update = { ...state.update, installing: true }; return render(); }
   render();
   if (result?.reason === 'busy') notice(t().updateBusy);
+  else if (!result) notice(failureText(failure, t().actionFailed));
 });
 $('#update-dismiss').addEventListener('click', () => { state.updateDismissed = state.update?.version || null; render(); });
 api.onRefreshProgress(progress => { state.refreshing = progress.done < progress.total; if (state.refreshing) return render(); reload().catch(() => render()); });

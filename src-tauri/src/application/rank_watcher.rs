@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 
 use super::store::{account_id, account_riot_id, ServiceStore};
 use super::timers::Timers;
@@ -18,6 +18,9 @@ pub trait RankRiot: Send + Sync {
     fn look(&self) -> Look<'_>;
     fn league(&self) -> Option<Reading>;
     fn valorant(&self) -> Option<Reading>;
+    fn tft(&self) -> Option<(RiotId, String)> {
+        None
+    }
     fn same_riot_id(&self, a: &RiotId, b: &RiotId) -> bool {
         same_riot_id(Some(a), Some(b))
     }
@@ -34,6 +37,10 @@ impl RankRiot for RiotClient {
 
     fn valorant(&self) -> Option<Reading> {
         self.game_ranks().valorant()
+    }
+
+    fn tft(&self) -> Option<(RiotId, String)> {
+        self.game_ranks().tft()
     }
 }
 
@@ -90,10 +97,13 @@ pub fn merge_reading(stats: Option<&Value>, reading: &Reading, at: &str) -> Valu
     if let Some(lol) = &reading.lol {
         let old = object(before.get("lol"));
         let mut merged = old.clone();
-        merged.insert("level".into(), first_present([lol.get("level"), old.get("level")]));
-        merged.insert("iconId".into(), first_present([lol.get("iconId"), old.get("iconId")]));
-        merged.insert("solo".into(), keep_from_key(lol.get("solo"), old.get("solo")));
-        merged.insert("flex".into(), keep_from_key(lol.get("flex"), old.get("flex")));
+        let ranked = lol.get("solo").is_some();
+        if ranked {
+            merged.insert("level".into(), first_present([lol.get("level"), old.get("level")]));
+            merged.insert("iconId".into(), first_present([lol.get("iconId"), old.get("iconId")]));
+            merged.insert("solo".into(), keep_from_key(lol.get("solo"), old.get("solo")));
+            merged.insert("flex".into(), keep_from_key(lol.get("flex"), old.get("flex")));
+        }
         if let Some(border) = lol.get("border") {
             merged.insert("border".into(), border.clone());
         }
@@ -102,10 +112,12 @@ pub fn merge_reading(stats: Option<&Value>, reading: &Reading, at: &str) -> Valu
                 merged.insert(key.into(), value.clone());
             }
         }
-        merged.insert("updatedAt".into(), Value::String(at.into()));
-        merged.remove("source");
+        if ranked {
+            merged.insert("updatedAt".into(), Value::String(at.into()));
+            merged.remove("source");
+            errors.remove("lol");
+        }
         next.insert("lol".into(), Value::Object(merged));
-        errors.remove("lol");
     }
     if let Some(tft) = &reading.tft {
         let old = object(before.get("tft"));
@@ -167,6 +179,7 @@ fn iso(millis: i64) -> String {
 enum Source {
     League,
     Valorant,
+    Tft,
 }
 
 impl Source {
@@ -174,7 +187,19 @@ impl Source {
         match self {
             Source::League => "League client",
             Source::Valorant => "Riot Client",
+            Source::Tft => "TFT client",
         }
+    }
+
+    fn unread(self) -> String {
+        match self {
+            Source::Tft => "game ranks: could not read the Little Legend from the TFT client".into(),
+            _ => format!("game ranks: could not read the ranks from the {}", self.name()),
+        }
+    }
+
+    fn look_only(self) -> bool {
+        matches!(self, Source::Tft)
     }
 }
 
@@ -187,6 +212,7 @@ struct State {
 }
 
 type AccountObserver = Box<dyn Fn(&Map<String, Value>) + Send + Sync>;
+type IconLookup = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 pub struct RankHooks {
     pub busy: Box<dyn Fn() -> bool + Send + Sync>,
@@ -194,11 +220,12 @@ pub struct RankHooks {
     pub on_updated: AccountObserver,
     pub on_unsaved: Box<dyn Fn(&RiotId) + Send + Sync>,
     pub now: Box<dyn Fn() -> i64 + Send + Sync>,
+    pub companion_icon: IconLookup,
 }
 
 impl Default for RankHooks {
     fn default() -> Self {
-        Self { busy: Box::new(|| false), log: Box::new(|_| {}), on_updated: Box::new(|_| {}), on_unsaved: Box::new(|_| {}), now: Box::new(|| Utc::now().timestamp_millis()) }
+        Self { busy: Box::new(|| false), log: Box::new(|_| {}), on_updated: Box::new(|_| {}), on_unsaved: Box::new(|_| {}), now: Box::new(|| Utc::now().timestamp_millis()), companion_icon: Box::new(|_| None) }
     }
 }
 
@@ -298,7 +325,7 @@ impl Inner {
             return false;
         }
         let Some(reading) = reading else {
-            self.note(&format!("game ranks: could not read the ranks from the {}", source.name()));
+            self.note(&source.unread());
             return false;
         };
         let Some(account) = self.owner(&reading.riot_id) else {
@@ -311,7 +338,7 @@ impl Inner {
         let stats = merge_reading(before, &reading, &iso(now));
         let changed = without_times(&stats) != without_times(before.unwrap_or(&Value::Object(Map::new())));
         let fresh = oldest_time(before, &reading).is_some_and(|oldest| now - oldest < self.resave_ms);
-        if !changed && fresh {
+        if !changed && (fresh || source.look_only()) {
             return false;
         }
         let mut fields = Map::new();
@@ -326,6 +353,12 @@ impl Inner {
         }
         self.note(&format!("game ranks: updated a saved account from the {}", source.name()));
         true
+    }
+
+    fn companion(&self) -> Option<Reading> {
+        let (riot_id, tactician) = self.riot.tft()?;
+        let icon = (self.hooks.companion_icon)(&tactician)?;
+        Some(Reading { riot_id, lol: Some(json!({ "companion": icon })), tft: None, val: None })
     }
 
     fn run(&self) -> bool {
@@ -345,6 +378,9 @@ impl Inner {
         }
         if processes.val && !(self.hooks.busy)() {
             updated = self.apply(self.riot.valorant(), Source::Valorant) || updated;
+        }
+        if processes.tft && !(self.hooks.busy)() {
+            updated = self.apply(self.companion(), Source::Tft) || updated;
         }
         updated
     }

@@ -27,6 +27,14 @@ pub fn user_data_dir() -> Option<PathBuf> {
         .map(|value| PathBuf::from(value).join(DATA_FOLDER_NAME))
 }
 
+pub fn tft_log_from(local: Option<OsString>) -> Option<PathBuf> {
+    local.filter(|value| !value.is_empty()).map(PathBuf::from).filter(|path| path.is_absolute()).map(|path| path.join("TFT").join("Saved").join("Logs").join("TFT.log"))
+}
+
+pub fn tft_log_file() -> Option<PathBuf> {
+    tft_log_from(env::var_os("LOCALAPPDATA"))
+}
+
 pub const DATA_DIR_VARIABLE: &str = "ECLIPSE_DATA_DIR";
 
 pub fn data_dir_from(debug: bool, chosen: Option<OsString>, user: Option<PathBuf>) -> Option<PathBuf> {

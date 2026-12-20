@@ -7,7 +7,8 @@ use aes_gcm::{Aes256Gcm, Key, Nonce};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use eclipse::platform::windows::dpapi::{Dpapi, KeyProtector};
-use eclipse::platform::windows::safe_storage::{Cipher, SafeStorage, LOCAL_STATE_FILE};
+use eclipse::application::language::localize;
+use eclipse::platform::windows::safe_storage::{Cipher, SafeStorage, LOCAL_STATE_FILE, UNREADABLE};
 use serde_json::{json, Value};
 
 struct Plain;
@@ -95,12 +96,14 @@ fn an_unreadable_local_state_is_never_replaced() {
 fn tampered_or_keyless_secrets_do_not_decrypt() {
     let dir = folder();
     let storage = SafeStorage::new(dir.path(), Box::new(Dpapi));
-    assert!(storage.decrypt(b"v10short").is_err());
+    assert_eq!(storage.decrypt(b"v10short"), Err(UNREADABLE.to_string()));
     assert!(!dir.path().join(LOCAL_STATE_FILE).exists());
     let mut blob = storage.encrypt(b"fictional").unwrap();
     let last = blob.len() - 1;
     blob[last] ^= 1;
-    assert!(storage.decrypt(&blob).is_err());
+    assert_eq!(storage.decrypt(&blob), Err(UNREADABLE.to_string()));
+    assert_eq!(localize(UNREADABLE, Some("pt")), "A senha salva não pode ser lida neste usuário do Windows ou neste PC. Digite-a de novo em Editar conta");
+    assert!(!UNREADABLE.contains("safeStorage"));
 }
 
 #[test]

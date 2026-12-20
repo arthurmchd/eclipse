@@ -21,7 +21,10 @@ export function hoverSound(target) {
   return null;
 }
 
+const SILENT = '#account-dialog';
+
 export function clickSound(target) {
+  if (target?.closest?.(SILENT)) return null;
   const element = target?.closest?.('#play, .account-content, button');
   if (!element || element.disabled) return null;
   if (element.matches('#play')) return element.classList.contains('is-cancel') ? 'click' : 'play';
@@ -30,6 +33,7 @@ export function clickSound(target) {
 }
 
 export function changeSound(target) {
+  if (target?.closest?.(SILENT)) return null;
   if (target?.matches?.('select')) return 'select';
   if (target?.matches?.('input[type=checkbox]')) return 'check';
   return null;

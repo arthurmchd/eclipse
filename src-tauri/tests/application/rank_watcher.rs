@@ -41,6 +41,7 @@ struct Riot {
     calls: Mutex<Vec<&'static str>>,
     league: Mutex<Read>,
     valorant: Mutex<Option<Reading>>,
+    tft: Mutex<Option<(RiotId, String)>>,
     watcher: Mutex<Option<Arc<RankWatcher>>>,
 }
 
@@ -66,6 +67,11 @@ impl RankRiot for Riot {
         self.calls.lock().unwrap().push("valorant");
         self.valorant.lock().unwrap().clone()
     }
+
+    fn tft(&self) -> Option<(RiotId, String)> {
+        self.calls.lock().unwrap().push("tft");
+        self.tft.lock().unwrap().clone()
+    }
 }
 
 struct Fixture {
@@ -86,7 +92,7 @@ fn lol_open() -> Option<RunningGames> {
 
 fn fixture(accounts: Option<Vec<Value>>, processes: Option<RunningGames>) -> Fixture {
     let store = FakeStore::new(accounts.unwrap_or_else(|| vec![json!({ "id": "a", "gameName": "Synthetic", "tagLine": "BR1", "stats": {} }), json!({ "id": "b", "gameName": "Other", "tagLine": "BR1" })]));
-    let riot = Arc::new(Riot { processes: Mutex::new(processes), calls: Mutex::new(Vec::new()), league: Mutex::new(Box::new(|_| Some(league_reading()))), valorant: Mutex::new(None), watcher: Mutex::new(None) });
+    let riot = Arc::new(Riot { processes: Mutex::new(processes), calls: Mutex::new(Vec::new()), league: Mutex::new(Box::new(|_| Some(league_reading()))), valorant: Mutex::new(None), tft: Mutex::new(None), watcher: Mutex::new(None) });
     let timers = ManualTimers::new();
     let updates = Arc::new(Mutex::new(Vec::new()));
     let unsaved = Arc::new(Mutex::new(Vec::new()));
@@ -114,6 +120,7 @@ fn fixture(accounts: Option<Vec<Value>>, processes: Option<RunningGames>) -> Fix
             let clock = clock.clone();
             move || clock.load(Ordering::SeqCst)
         }),
+        companion_icon: Box::new(|id| (id == "zed-content").then(|| "tooltip_chibized_base_classic_tier1".to_string())),
     };
     let watcher = Arc::new(RankWatcher::new(riot.clone(), store.clone(), timers.clone(), hooks, POLL_MS, RESAVE_MS));
     *riot.watcher.lock().unwrap() = Some(watcher.clone());
@@ -337,3 +344,52 @@ fn a_reading_with_a_splash_or_a_companion_replaces_the_saved_one_and_a_reading_w
     assert_eq!(next["lol"]["splash"], "characters/b/skins/base/images/b.jpg");
     assert_eq!(next["lol"]["companion"], "tooltip_b");
 }
+
+fn tft_open() -> Option<RunningGames> {
+    Some(RunningGames { client: true, tft: true, ..RunningGames::default() })
+}
+
+#[test]
+fn an_open_tft_client_saves_the_little_legend_of_the_signed_in_account_without_touching_its_ranks() {
+    let ranked = json!({ "lol": { "level": 300, "solo": entry("GOLD", 50, json!({})), "updatedAt": "2026-11-01T00:00:00.000Z" }, "tft": { "ranked": entry("SILVER", 20, json!({})) }, "errors": { "lol": "x" } });
+    let f = fixture(Some(vec![json!({ "id": "a", "gameName": "Synthetic", "tagLine": "BR1", "stats": ranked })]), tft_open());
+    *f.riot.tft.lock().unwrap() = Some((RiotId::new("synthetic", "br1"), "zed-content".into()));
+    f.start();
+    assert_eq!(f.calls(), ["processes", "tft"]);
+    assert_eq!(f.saves(), 1);
+    let stats = f.stats();
+    assert_eq!(stats["lol"], json!({ "level": 300, "solo": entry("GOLD", 50, json!({})), "updatedAt": "2026-11-01T00:00:00.000Z", "companion": "tooltip_chibized_base_classic_tier1" }));
+    assert_eq!(stats["tft"], json!({ "ranked": entry("SILVER", 20, json!({})) }));
+    assert_eq!(stats["errors"], json!({ "lol": "x" }));
+    assert_eq!(f.lines(), ["game ranks: updated a saved account from the TFT client"]);
+    f.advance(RESAVE_MS + 1);
+    f.timers.next(Some(60_000));
+    assert_eq!(f.saves(), 1);
+}
+
+#[test]
+fn a_tft_client_without_a_known_little_legend_or_with_an_unsaved_account_changes_nothing() {
+    let f = fixture(None, tft_open());
+    *f.riot.tft.lock().unwrap() = Some((RiotId::new("Synthetic", "BR1"), "unknown-content".into()));
+    f.start();
+    assert_eq!(f.saves(), 0);
+    assert_eq!(f.lines(), ["game ranks: could not read the Little Legend from the TFT client"]);
+    *f.riot.tft.lock().unwrap() = Some((RiotId::new("Nobody", "BR1"), "zed-content".into()));
+    f.timers.next(Some(60_000));
+    assert_eq!(f.saves(), 0);
+    assert_eq!(*f.unsaved.lock().unwrap(), ["Nobody#BR1"]);
+    let closed = fixture(None, lol_open());
+    *closed.riot.tft.lock().unwrap() = Some((RiotId::new("Synthetic", "BR1"), "zed-content".into()));
+    closed.start();
+    assert!(!closed.calls().contains(&"tft"));
+}
+
+#[test]
+fn a_little_legend_alone_does_not_count_as_a_league_rank_update() {
+    let before = json!({ "lol": { "level": 7, "iconId": 3, "solo": null, "flex": null, "source": "key", "updatedAt": "2026-11-01T00:00:00.000Z" }, "errors": { "lol": "x" } });
+    let reading = Reading { riot_id: RiotId::new("a", "b"), lol: Some(json!({ "companion": "tooltip_b" })), tft: None, val: None };
+    let next = merge_reading(Some(&before), &reading, AT);
+    assert_eq!(next["lol"], json!({ "level": 7, "iconId": 3, "solo": null, "flex": null, "source": "key", "updatedAt": "2026-11-01T00:00:00.000Z", "companion": "tooltip_b" }));
+    assert_eq!(next["errors"], json!({ "lol": "x" }));
+}
+

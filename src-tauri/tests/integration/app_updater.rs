@@ -1,4 +1,7 @@
-use eclipse::integration::app_updater::{ENDPOINT, TIMEOUT_SECS};
+use std::cell::RefCell;
+
+use eclipse::application::updates::UpdateFailure;
+use eclipse::integration::app_updater::{Pending, ENDPOINT, TIMEOUT_SECS};
 use eclipse::paths::project_root;
 use serde_json::{json, Value};
 
@@ -16,4 +19,32 @@ fn the_setup_carries_the_github_endpoint_the_public_key_and_signed_update_files(
     assert!(!decoded.to_lowercase().contains("secret"));
     assert_eq!(config["bundle"]["createUpdaterArtifacts"], true);
     assert_eq!(TIMEOUT_SECS, 30);
+}
+
+#[test]
+fn a_failed_download_keeps_the_update_so_the_next_click_really_tries_again() {
+    let pending: Pending<String> = Pending::default();
+    let tried = RefCell::new(Vec::new());
+    assert_eq!(pending.install(|update| {
+        tried.borrow_mut().push(update.clone());
+        Ok(())
+    }), Err(UpdateFailure));
+    assert!(tried.borrow().is_empty());
+    pending.set(Some("2.40.0".into())).unwrap();
+    for _ in 0..2 {
+        assert_eq!(pending.install(|update| {
+            tried.borrow_mut().push(update.clone());
+            Err(UpdateFailure)
+        }), Err(UpdateFailure));
+        assert_eq!(pending.get().as_deref(), Some("2.40.0"));
+    }
+    assert_eq!(pending.install(|update| {
+        tried.borrow_mut().push(update.clone());
+        Ok(())
+    }), Ok(()));
+    assert_eq!(*tried.borrow(), ["2.40.0", "2.40.0", "2.40.0"]);
+    assert_eq!(pending.get(), None);
+    pending.set(Some("2.41.0".into())).unwrap();
+    pending.set(None).unwrap();
+    assert_eq!(pending.install(|_| Ok(())), Err(UpdateFailure));
 }

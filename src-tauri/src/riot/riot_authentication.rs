@@ -34,6 +34,18 @@ pub const BLOCKING_SESSION_STATES: [&str; 26] = [
     "gameplayrestricted", "pendingconsent", "confirmedagetooyoung",
 ];
 
+pub const SESSION_GROUPS: [(SessionGroup, &[&str]); 6] = [
+    (SessionGroup::Terms, &["pendingeulaacceptance", "pendingconsent", "pendingplatformauthorizationconsent"]),
+    (SessionGroup::RiotId, &["pendingriotid", "pendingusernamechangedconfirmation", "pendingdisambiguation"]),
+    (SessionGroup::Region, &["pendinglolregionselection"]),
+    (SessionGroup::Verification, &["pendingageverification", "pendingparentalemail", "pendingkridverification", "pendingvngprofile", "pendingrecoverableaccount"]),
+    (SessionGroup::Restricted, &["gameplayrestricted", "productagerestricted", "platformagerestricted", "signupagerestricted", "confirmedagetooyoung", "multifactorchallengedenied"]),
+    (
+        SessionGroup::Finish,
+        &["reauthenticationrequired", "keypairerror", "pendingsigninstrategy", "pendingloginstrategy", "pendingcreateaccountstrategy", "pendingauthintent", "pendingplatformuser", "pendingprovidercredentials"],
+    ),
+];
+
 const CAPTCHA_TYPES: [&str; 3] = ["hcaptcha", "recaptcha", "captcha"];
 
 const INVALID: &str = "The Riot authentication service returned an invalid response";
@@ -50,6 +62,33 @@ pub enum AuthKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionGroup {
+    Terms,
+    RiotId,
+    Region,
+    Verification,
+    Restricted,
+    Finish,
+}
+
+impl SessionGroup {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Terms => "terms",
+            Self::RiotId => "riot_id",
+            Self::Region => "region",
+            Self::Verification => "verification",
+            Self::Restricted => "restricted",
+            Self::Finish => "finish",
+        }
+    }
+}
+
+pub fn session_group(login_state: &str) -> Option<SessionGroup> {
+    SESSION_GROUPS.iter().find(|(_, states)| states.contains(&login_state)).map(|(group, _)| *group)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChallengeSource {
     Captcha(&'static str),
     AuthenticatorType,
@@ -62,6 +101,13 @@ impl ChallengeSource {
             Self::Captcha(kind) => format!("authenticator captcha: {kind}"),
             Self::AuthenticatorType => "authenticator type: other".to_string(),
             Self::PlayerSession(state) => format!("player session: {state}"),
+        }
+    }
+
+    pub fn session_group(self) -> Option<SessionGroup> {
+        match self {
+            Self::PlayerSession(state) => session_group(state),
+            _ => None,
         }
     }
 }
@@ -147,6 +193,11 @@ fn normalize_state(value: &Value) -> RiotResult<AuthState> {
     if let Some(error) = error {
         return Ok(AuthState::failed(AuthKind::Error, error));
     }
+    match kind.as_str() {
+        "multifactor" => return Ok(AuthState::of(AuthKind::Multifactor)),
+        "error" => return Ok(AuthState::failed(AuthKind::Error, "authentication_error")),
+        _ => {}
+    }
     match object.get("captcha") {
         None | Some(Value::Null) => {}
         Some(captcha) => {
@@ -159,9 +210,7 @@ fn normalize_state(value: &Value) -> RiotResult<AuthState> {
     }
     Ok(AuthState::of(match kind.as_str() {
         "success" | "authenticated" => AuthKind::Authenticated,
-        "multifactor" => AuthKind::Multifactor,
         "auth" => AuthKind::Auth,
-        "error" => return Ok(AuthState::failed(AuthKind::Error, "authentication_error")),
         _ => return Ok(AuthState::challenge(ChallengeSource::AuthenticatorType)),
     }))
 }

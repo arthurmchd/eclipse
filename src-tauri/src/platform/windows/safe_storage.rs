@@ -15,7 +15,10 @@ const VERSION: &[u8] = b"v10";
 const KEY_PREFIX: &[u8] = b"DPAPI";
 const NONCE_LENGTH: usize = 12;
 const KEY_LENGTH: usize = 32;
-const UNAVAILABLE: &str = "Windows encryption is not available";
+pub const UNAVAILABLE: &str = "Windows encryption is not available";
+pub const UNREADABLE: &str = "The saved password cannot be read on this Windows user or PC. Type it again in Edit account";
+pub const KEY_UNREADABLE: &str = "The passwords saved in Eclipse were protected on another Windows user or PC and do not open here";
+pub const CIPHER_ERRORS: [&str; 3] = [UNAVAILABLE, UNREADABLE, KEY_UNREADABLE];
 
 pub trait Cipher: Send + Sync {
     fn encrypt(&self, plain: &[u8]) -> Result<Vec<u8>, String>;
@@ -51,7 +54,7 @@ impl SafeStorage {
         };
         let wrapped = STANDARD.decode(encoded).map_err(|_| UNAVAILABLE.to_string())?;
         let protected = wrapped.strip_prefix(KEY_PREFIX).ok_or_else(|| UNAVAILABLE.to_string())?;
-        let plain = self.protector.unprotect(protected)?;
+        let plain = self.protector.unprotect(protected).map_err(|_| KEY_UNREADABLE.to_string())?;
         let key: [u8; KEY_LENGTH] = plain.try_into().map_err(|_| UNAVAILABLE.to_string())?;
         Ok(Some(key))
     }
@@ -88,7 +91,7 @@ impl SafeStorage {
         let key = match state.as_ref().map(|state| self.stored_key(state)).transpose()?.flatten() {
             Some(key) => key,
             None if create => self.create_key(state)?,
-            None => return Err(UNAVAILABLE.to_string()),
+            None => return Err(UNREADABLE.to_string()),
         };
         *cached = Some(key);
         Ok(key)
@@ -110,16 +113,16 @@ impl Cipher for SafeStorage {
 
     fn decrypt(&self, blob: &[u8]) -> Result<Vec<u8>, String> {
         let Some(rest) = blob.strip_prefix(VERSION) else {
-            return self.protector.unprotect(blob).map_err(|_| "Error while decrypting the ciphertext provided to safeStorage.decryptString.".to_string());
+            return self.protector.unprotect(blob).map_err(|_| UNREADABLE.to_string());
         };
         if rest.len() < NONCE_LENGTH {
-            return Err("Error while decrypting the ciphertext provided to safeStorage.decryptString.".to_string());
+            return Err(UNREADABLE.to_string());
         }
         let key = self.key(false)?;
         let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key));
         let (nonce, sealed) = rest.split_at(NONCE_LENGTH);
         cipher
             .decrypt(Nonce::from_slice(nonce), sealed)
-            .map_err(|_| "Error while decrypting the ciphertext provided to safeStorage.decryptString.".to_string())
+            .map_err(|_| UNREADABLE.to_string())
     }
 }
