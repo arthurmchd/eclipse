@@ -2,13 +2,17 @@
 tipo: memória
 categoria: projeto
 criada: 2026-12-19
-atualizada: 2026-12-19
+atualizada: 2026-12-20
 tags: [memória, ambiente]
 ---
 
 # Formatação do PC
 
 Em 2026-12-19 o usuário formatou o PC. Antes, o agente enviou ao GitHub o branch `feat/etapas-do-login` com todo o trabalho até a 2.42.1 (testes passando: 115 JS e 590 Rust). Os branches antigos já estavam todos contidos no `origin/main`.
+
+**Restaurado em 2026-12-20:** checkout de `feat/etapas-do-login`; Build Tools 2022 com C++, Node 26, Rust 1.100.1 e `tauri-cli` 2.13.1; `npm ci`; `.claude/launch.json`; a chave voltou de uma cópia de backup do usuário (a `.pub` confere com o `pubkey` do `tauri.conf.json`) e a variável `TAURI_SIGNING_PRIVATE_KEY` foi recriada. Testes de novo em 115 JS e 590 Rust. Falta só o usuário digitar as senhas de novo no Eclipse instalado.
+
+Dois tropeços deste PC: o relógio do Windows veio 3 horas atrasado com o serviço de horário parado, e o npm recusou o certificado do registro até ligar o `w32time`; e compilar duas coisas em Rust ao mesmo tempo esgota os 14 GB de RAM, então use `-j 4` e uma compilação de cada vez.
 
 **Por quê:** "vou formatar o pc e quero que tudo necessario para continuar apos a formatação seja salva no github".
 
